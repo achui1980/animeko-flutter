@@ -1,7 +1,9 @@
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/ui/subject/episode_number_grid.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -31,6 +33,10 @@ void main() {
     List<SubjectEpisode> episodes, {
     AsyncValue<List<MergedEpisode>> merged = const AsyncLoading(),
     void Function(int ordinalIndex, SubjectEpisode episode)? onTap,
+    Map<int, EpisodeWatchStatus> episodeStatuses = const {},
+    void Function(SubjectEpisode episode, EpisodeWatchStatus status)?
+    onStatusChange,
+    void Function(SubjectEpisode episode)? onMarkWatchedUpTo,
   }) => MaterialApp(
     home: Scaffold(
       body: SingleChildScrollView(
@@ -38,6 +44,9 @@ void main() {
           episodes: episodes,
           mergedEpisodesAsync: merged,
           onEpisodeTap: onTap ?? (_, _) {},
+          episodeStatuses: episodeStatuses,
+          onEpisodeStatusChange: onStatusChange,
+          onMarkWatchedUpTo: onMarkWatchedUpTo,
         ),
       ),
     ),
@@ -290,6 +299,131 @@ void main() {
     expect(
       find.byWidgetPredicate((w) => w is FilledButton || w is OutlinedButton),
       findsNWidgets(2),
+    );
+  });
+
+  group('episode watch status & context menu', () {
+    testWidgets(
+      'renders distinct visual indicators for watched, wish, and dropped cells',
+      (tester) async {
+        final three = [ep(1), ep(2), ep(3)];
+        await tester.pumpWidget(
+          grid(
+            three,
+            episodeStatuses: const {
+              1: EpisodeWatchStatus.watched,
+              2: EpisodeWatchStatus.wish,
+              3: EpisodeWatchStatus.dropped,
+            },
+          ),
+        );
+
+        expect(
+          find.byKey(const ValueKey('episode-watched-badge-1')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('episode-wish-badge-2')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey('episode-dropped-slash-3')),
+          findsOneWidget,
+        );
+
+        final droppedOpacity = tester.widget<Opacity>(
+          find.ancestor(of: find.text('03'), matching: find.byType(Opacity)),
+        );
+        expect(droppedOpacity.opacity, lessThan(1.0));
+      },
+    );
+
+    testWidgets(
+      'long-press opens quick status menu and dispatches status change',
+      (tester) async {
+        SubjectEpisode? changedEpisode;
+        EpisodeWatchStatus? changedStatus;
+        var singleTapped = false;
+
+        await tester.pumpWidget(
+          grid(
+            episodes,
+            onTap: (_, _) => singleTapped = true,
+            onStatusChange: (episode, status) {
+              changedEpisode = episode;
+              changedStatus = status;
+            },
+          ),
+        );
+
+        await tester.longPress(find.text('02'));
+        await tester.pumpAndSettle();
+
+        expect(singleTapped, isFalse);
+        expect(find.text('标记为看过'), findsOneWidget);
+        expect(find.text('看到本集（含之前集数）'), findsOneWidget);
+        expect(find.text('标记为想看'), findsOneWidget);
+        expect(find.text('标记为抛弃'), findsOneWidget);
+        expect(find.text('撤销标记'), findsOneWidget);
+
+        await tester.tap(find.text('标记为看过'));
+        await tester.pumpAndSettle();
+
+        expect(changedEpisode, episodes[1]);
+        expect(changedStatus, EpisodeWatchStatus.watched);
+      },
+    );
+
+    testWidgets(
+      'right-click (secondary tap) opens quick status menu and dispatches '
+      'markWatchedUpTo / wish / dropped / unwatched actions',
+      (tester) async {
+        SubjectEpisode? markedUpTo;
+        final recorded = <(int, EpisodeWatchStatus)>[];
+
+        await tester.pumpWidget(
+          grid(
+            episodes,
+            onStatusChange: (episode, status) {
+              recorded.add((episode.episodeId, status));
+            },
+            onMarkWatchedUpTo: (episode) {
+              markedUpTo = episode;
+            },
+          ),
+        );
+
+        // Right-click -> 看到本集（含之前集数）
+        await tester.tap(find.text('02'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('看到本集（含之前集数）'));
+        await tester.pumpAndSettle();
+        expect(markedUpTo, episodes[1]);
+
+        // Right-click -> 标记为想看
+        await tester.tap(find.text('01'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('标记为想看'));
+        await tester.pumpAndSettle();
+
+        // Right-click -> 标记为抛弃
+        await tester.tap(find.text('01'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('标记为抛弃'));
+        await tester.pumpAndSettle();
+
+        // Right-click -> 撤销标记
+        await tester.tap(find.text('01'), buttons: kSecondaryMouseButton);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('撤销标记'));
+        await tester.pumpAndSettle();
+
+        expect(recorded, [
+          (1, EpisodeWatchStatus.wish),
+          (1, EpisodeWatchStatus.dropped),
+          (1, EpisodeWatchStatus.unwatched),
+        ]);
+      },
     );
   });
 }

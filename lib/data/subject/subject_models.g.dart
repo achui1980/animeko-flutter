@@ -102,6 +102,11 @@ SubjectDetail _$SubjectDetailFromJson(
   episodes: (json['episodes'] as List<dynamic>?)
       ?.map((e) => SubjectEpisode.fromJson(e as Map<String, dynamic>))
       .toList(),
+  platform: _platformFromJson(json['platform']),
+  relations: json['relations'] == null
+      ? const []
+      : _relationsFromJson(json['relations']),
+  airingInfo: _airingInfoFromJson(json['airingInfo']),
 );
 
 Map<String, dynamic> _$SubjectDetailToJson(SubjectDetail instance) =>
@@ -121,6 +126,9 @@ Map<String, dynamic> _$SubjectDetailToJson(SubjectDetail instance) =>
       'favorite': instance.favorite,
       'infobox': instance.infobox,
       'episodes': instance.episodes,
+      'platform': instance.platform,
+      'relations': _relationsToJson(instance.relations),
+      'airingInfo': instance.airingInfo,
     };
 
 PersonInfo _$PersonInfoFromJson(Map<String, dynamic> json) => PersonInfo(

@@ -3,44 +3,28 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../data/subject/subject_episode_models.dart';
 import '../../domain/play/episode_source_matcher.dart';
 import '../../domain/play/subject_episodes_controller.dart';
 import 'subject_meta_text.dart' show formatEpisodeNumber;
 
 /// Compact grid of episode-number buttons (01/02/03/...). Tapping a number
-/// opens a per-episode source-selection sheet (see `EpisodePlaybackSheet`).
+/// opens a per-episode source-selection sheet (see `EpisodePlaybackSheet`);
+/// long-pressing or right-clicking opens a quick Bangumi watch-status menu.
 ///
 /// Renders no section header and no page-level padding of its own: the
 /// enclosing `SubjectEpisodesSection` owns the 「选集」 header row and the
 /// page's left/right gutter comes from `pagePadding`.
-///
-/// Each button's visual state depends on the *scraper* episode list
-/// ([mergedEpisodesAsync]), matched positionally via [EpisodeSourceIndex]:
-/// while it's still loading (and no previous data is available yet), every
-/// button renders in the same normal/neutral style (not yet distinguishing
-/// has-source/no-source, per the design doc's Section 2 state 3); once
-/// settled with data, a button renders normal/clickable if at least one
-/// scraper source has an episode at that position, or dimmed (but still
-/// clickable -- tapping shows "暂无播放源") otherwise. If
-/// [mergedEpisodesAsync] settles into an error with no previous data (e.g.
-/// `MediaNotFoundException` -- no registered scraper source matched the
-/// anime's title at all), every button renders dimmed as well, since the
-/// "no source will ever be found" outcome is already deterministic at that
-/// point.
-///
-/// Long lists are rendered in segments of [chunkSize] behind a row of range
-/// chips. Episode data now comes from the Animeko backend's embedded array
-/// (see `SubjectMainEpisodesController`) with no `limit=100` truncation, so
-/// 航海王 yields 1155 episodes -- and this grid is built eagerly inside the
-/// detail screen's non-lazy `ListView`, meaning without segmentation every
-/// one of those buttons would be constructed and laid out on every build.
 class EpisodeNumberGrid extends StatefulWidget {
   const EpisodeNumberGrid({
     super.key,
     required this.episodes,
     required this.mergedEpisodesAsync,
     required this.onEpisodeTap,
+    this.episodeStatuses = const {},
+    this.onEpisodeStatusChange,
+    this.onMarkWatchedUpTo,
   });
 
   /// Number of episode buttons rendered at once. Also the range-chip width.
@@ -52,6 +36,16 @@ class EpisodeNumberGrid extends StatefulWidget {
   /// [ordinalIndex] is the episode's position in the *full* [episodes] list,
   /// not within the visible chunk -- playback source matching depends on it.
   final void Function(int ordinalIndex, SubjectEpisode episode) onEpisodeTap;
+
+  /// Per-episode Bangumi watch statuses keyed by `SubjectEpisode.episodeId`.
+  final Map<int, EpisodeWatchStatus> episodeStatuses;
+
+  /// Invoked when the user picks a single-episode status from the quick menu.
+  final void Function(SubjectEpisode episode, EpisodeWatchStatus status)?
+  onEpisodeStatusChange;
+
+  /// Invoked when the user picks 「看到本集（含之前集数）」 from the quick menu.
+  final void Function(SubjectEpisode episode)? onMarkWatchedUpTo;
 
   @override
   State<EpisodeNumberGrid> createState() => _EpisodeNumberGridState();
@@ -66,22 +60,10 @@ class _EpisodeNumberGridState extends State<EpisodeNumberGrid> {
   @override
   Widget build(BuildContext context) {
     final merged = widget.mergedEpisodesAsync.value;
-    // AsyncValue.value returns null both while genuinely loading with no
-    // prior data, and when settled in an error state with no prior data
-    // (e.g. MediaNotFoundException -- no scraper source matched this title
-    // at all). Distinguish them: only the former should render as the
-    // neutral "still loading" style; the latter is a deterministic "no
-    // source will ever be found" outcome and should render the same as an
-    // empty match (dimmed, but still tappable -- tapping shows "暂无播放源").
     final isStillLoading =
         merged == null && widget.mergedEpisodesAsync.isLoading;
-    // Built once per build rather than once per button: the old
-    // matchEpisodeSources() call rebuilt its per-source grouping on every
-    // lookup, which is O(buttons x scraper episodes).
     final sourceIndex = merged == null ? null : EpisodeSourceIndex.from(merged);
 
-    // The episode list can shrink between builds (e.g. a refresh returning
-    // fewer episodes), which would leave _chunkIndex out of range.
     final chunkIndex = _chunkCount == 0
         ? 0
         : math.min(_chunkIndex, _chunkCount - 1);
@@ -118,15 +100,22 @@ class _EpisodeNumberGridState extends State<EpisodeNumberGrid> {
             for (var i = start; i < end; i++)
               _EpisodeNumberButton(
                 episode: widget.episodes[i],
-                // sourceIndex == null means either the scraper fetch is
-                // still in flight (neutral state, not yet has/no-source)
-                // or it settled with an error and no source will ever be
-                // found (dimmed, same as an empty match) -- see
-                // isStillLoading above.
+                status:
+                    widget.episodeStatuses[widget.episodes[i].episodeId] ??
+                    EpisodeWatchStatus.unwatched,
                 hasSource: sourceIndex == null
                     ? (isStillLoading ? null : false)
                     : sourceIndex.matchesAt(i).isNotEmpty,
                 onTap: () => widget.onEpisodeTap(i, widget.episodes[i]),
+                onStatusChange: widget.onEpisodeStatusChange == null
+                    ? null
+                    : (status) => widget.onEpisodeStatusChange!(
+                        widget.episodes[i],
+                        status,
+                      ),
+                onMarkWatchedUpTo: widget.onMarkWatchedUpTo == null
+                    ? null
+                    : () => widget.onMarkWatchedUpTo!(widget.episodes[i]),
               ),
           ],
         ),
@@ -146,36 +135,101 @@ class _EpisodeNumberGridState extends State<EpisodeNumberGrid> {
   }
 }
 
+enum _EpisodeQuickAction { watched, watchedUpTo, wish, dropped, unwatched }
+
 class _EpisodeNumberButton extends StatelessWidget {
   const _EpisodeNumberButton({
     required this.episode,
+    required this.status,
     required this.hasSource,
     required this.onTap,
+    this.onStatusChange,
+    this.onMarkWatchedUpTo,
   });
 
   final SubjectEpisode episode;
-
-  /// null = still loading with no previous data (neutral state); true =
-  /// at least one scraper source matched; false = no source matched, or
-  /// settled in an error state with no data (e.g. no scraper source
-  /// matched this title at all) -- dimmed, still tappable.
+  final EpisodeWatchStatus status;
   final bool? hasSource;
   final VoidCallback onTap;
+  final ValueChanged<EpisodeWatchStatus>? onStatusChange;
+  final VoidCallback? onMarkWatchedUpTo;
+
+  Future<void> _showMenuAtButton(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox?;
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    if (box == null || overlay == null) return;
+    final rect = box.localToGlobal(Offset.zero, ancestor: overlay) & box.size;
+    await _presentQuickMenu(
+      context,
+      RelativeRect.fromRect(rect, Offset.zero & overlay.size),
+    );
+  }
+
+  Future<void> _showMenuAtPointer(
+    BuildContext context,
+    TapUpDetails details,
+  ) async {
+    final overlay =
+        Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final local = overlay.globalToLocal(details.globalPosition);
+    await _presentQuickMenu(
+      context,
+      RelativeRect.fromRect(
+        local & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+    );
+  }
+
+  Future<void> _presentQuickMenu(
+    BuildContext context,
+    RelativeRect position,
+  ) async {
+    final selected = await showMenu<_EpisodeQuickAction>(
+      context: context,
+      position: position,
+      items: const [
+        PopupMenuItem(value: _EpisodeQuickAction.watched, child: Text('标记为看过')),
+        PopupMenuItem(
+          value: _EpisodeQuickAction.watchedUpTo,
+          child: Text('看到本集（含之前集数）'),
+        ),
+        PopupMenuItem(value: _EpisodeQuickAction.wish, child: Text('标记为想看')),
+        PopupMenuItem(value: _EpisodeQuickAction.dropped, child: Text('标记为抛弃')),
+        PopupMenuItem(
+          value: _EpisodeQuickAction.unwatched,
+          child: Text('撤销标记'),
+        ),
+      ],
+    );
+    if (selected == null) return;
+    switch (selected) {
+      case _EpisodeQuickAction.watched:
+        onStatusChange?.call(EpisodeWatchStatus.watched);
+      case _EpisodeQuickAction.watchedUpTo:
+        onMarkWatchedUpTo?.call();
+      case _EpisodeQuickAction.wish:
+        onStatusChange?.call(EpisodeWatchStatus.wish);
+      case _EpisodeQuickAction.dropped:
+        onStatusChange?.call(EpisodeWatchStatus.dropped);
+      case _EpisodeQuickAction.unwatched:
+        onStatusChange?.call(EpisodeWatchStatus.unwatched);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    // A half-episode sort (e.g. 1.5) must never round to the same 2-digit
-    // label as a neighboring integer sort (e.g. 2 -> "02") -- that would be
-    // an unresolvable visual collision between two distinct episodes. The
-    // two branches below are provably collision-free: every non-integer
-    // output contains a literal '.' (from formatEpisodeNumber), and every
-    // integer-branch output is exactly 2 digits with no '.'.
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
     final numberText = episode.sort % 1 == 0
         ? episode.sort.toInt().toString().padLeft(2, '0')
         : formatEpisodeNumber(episode.sort);
     final numberLabel = Text(numberText);
     final title = episode.displayName;
-    final Widget child = title.isEmpty
+    final Widget labelChild = title.isEmpty
         ? numberLabel
         : Column(
             mainAxisSize: MainAxisSize.min,
@@ -190,24 +244,195 @@ class _EpisodeNumberButton extends StatelessWidget {
             ],
           );
 
-    if (hasSource == false) {
-      final disabledColor = Theme.of(context).disabledColor;
-      return OutlinedButton(
+    Widget buildBaseButton() {
+      if (status == EpisodeWatchStatus.watched) {
+        return FilledButton.tonal(
+          onPressed: onTap,
+          onLongPress: () => _showMenuAtButton(context),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(96, 40),
+            backgroundColor: colorScheme.primaryContainer,
+            foregroundColor: colorScheme.onPrimaryContainer,
+            side: BorderSide(
+              color: colorScheme.primary.withValues(alpha: 0.55),
+            ),
+          ),
+          child: labelChild,
+        );
+      }
+
+      if (status == EpisodeWatchStatus.dropped) {
+        return FilledButton.tonal(
+          onPressed: onTap,
+          onLongPress: () => _showMenuAtButton(context),
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(96, 40),
+            backgroundColor: colorScheme.surfaceContainerHighest,
+            foregroundColor: colorScheme.onSurfaceVariant,
+          ),
+          child: labelChild,
+        );
+      }
+
+      if (hasSource == false) {
+        final disabledColor = theme.disabledColor;
+        return OutlinedButton(
+          onPressed: onTap,
+          onLongPress: () => _showMenuAtButton(context),
+          style: OutlinedButton.styleFrom(
+            minimumSize: const Size(96, 40),
+            foregroundColor: disabledColor,
+            side: BorderSide(color: disabledColor),
+          ),
+          child: labelChild,
+        );
+      }
+
+      return FilledButton.tonal(
         onPressed: onTap,
-        style: OutlinedButton.styleFrom(
-          minimumSize: const Size(96, 40),
-          foregroundColor: disabledColor,
-          side: BorderSide(color: disabledColor),
-        ),
-        child: child,
+        onLongPress: () => _showMenuAtButton(context),
+        style: FilledButton.styleFrom(minimumSize: const Size(96, 40)),
+        child: labelChild,
       );
     }
-    // hasSource == true or null (still loading) both render as the
-    // normal/neutral clickable style -- see the class doc comment.
-    return FilledButton.tonal(
-      onPressed: onTap,
-      style: FilledButton.styleFrom(minimumSize: const Size(96, 40)),
-      child: child,
+
+    Widget cell = buildBaseButton();
+
+    switch (status) {
+      case EpisodeWatchStatus.unwatched:
+        break;
+      case EpisodeWatchStatus.watched:
+        cell = Stack(
+          children: [
+            cell,
+            Positioned(
+              top: 3,
+              right: 5,
+              child: IgnorePointer(
+                child: Icon(
+                  Icons.check_rounded,
+                  key: ValueKey('episode-watched-badge-${episode.episodeId}'),
+                  size: 13,
+                  color: colorScheme.primary,
+                ),
+              ),
+            ),
+          ],
+        );
+      case EpisodeWatchStatus.wish:
+        cell = Stack(
+          children: [
+            cell,
+            Positioned.fill(
+              child: IgnorePointer(
+                child: CustomPaint(
+                  painter: _DashedBorderPainter(
+                    color: colorScheme.tertiary.withValues(alpha: 0.8),
+                  ),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 3,
+              right: 5,
+              child: IgnorePointer(
+                child: Icon(
+                  Icons.star_rounded,
+                  key: ValueKey('episode-wish-badge-${episode.episodeId}'),
+                  size: 13,
+                  color: colorScheme.tertiary,
+                ),
+              ),
+            ),
+          ],
+        );
+      case EpisodeWatchStatus.dropped:
+        cell = Opacity(
+          opacity: 0.55,
+          child: Stack(
+            children: [
+              cell,
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    key: ValueKey('episode-dropped-slash-${episode.episodeId}'),
+                    painter: _DiagonalSlashPainter(
+                      color: colorScheme.onSurfaceVariant.withValues(
+                        alpha: 0.55,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+    }
+
+    return GestureDetector(
+      behavior: HitTestBehavior.deferToChild,
+      onSecondaryTapUp: (details) => _showMenuAtPointer(context, details),
+      child: cell,
     );
   }
+}
+
+class _DashedBorderPainter extends CustomPainter {
+  const _DashedBorderPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2;
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero.andSize(size).deflate(0.6),
+      const Radius.circular(20),
+    );
+    final path = Path()..addRRect(rrect);
+    const dashWidth = 4.0;
+    const dashSpace = 3.0;
+    for (final metric in path.computeMetrics()) {
+      var distance = 0.0;
+      while (distance < metric.length) {
+        final end = math.min(distance + dashWidth, metric.length);
+        canvas.drawPath(metric.extractPath(distance, end), paint);
+        distance += dashWidth + dashSpace;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedBorderPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+class _DiagonalSlashPainter extends CustomPainter {
+  const _DiagonalSlashPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4;
+    canvas.drawLine(
+      Offset(12, size.height - 6),
+      Offset(size.width - 12, 6),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _DiagonalSlashPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
+extension on Offset {
+  Rect andSize(Size size) => this & size;
 }

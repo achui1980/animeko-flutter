@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:animeko_flutter/data/subject/collection_type.dart';
+import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -946,5 +947,230 @@ void main() {
         expect(subject.staffFields.map((field) => field.key).toList(), ['音乐']);
       });
     });
+  });
+
+  group('SubjectRelation & unlocked SubjectDetail / SubjectEpisode fields', () {
+    Map<String, dynamic> baseDetailJson() => {
+      'id': 302286,
+      'name': 'BLEACH 千年血戦篇',
+      'nameCn': '境·界 千年血战篇',
+      'summary': '',
+      'airDate': '2022-10-10',
+      'tags': <dynamic>[],
+      'selfRating': {'score': 0, 'tags': <dynamic>[], 'isPrivate': false},
+    };
+
+    test(
+      'SubjectRelation parses top-level image/imageLarge and snake_case name_cn',
+      () {
+        final fromImage = SubjectRelation.fromJson({
+          'id': 1600,
+          'name': 'BLEACH',
+          'name_cn': '死神',
+          'relation': '前传',
+          'image': 'https://lain.bgm.tv/pic/cover/c/01.jpg',
+        });
+        expect(fromImage.id, 1600);
+        expect(fromImage.name, 'BLEACH');
+        expect(fromImage.nameCn, '死神');
+        expect(fromImage.displayName, '死神');
+        expect(fromImage.relation, '前传');
+        expect(fromImage.imageUrl, 'https://lain.bgm.tv/pic/cover/c/01.jpg');
+
+        final fromImageLarge = SubjectRelation.fromJson({
+          'subjectId': 412630,
+          'name': 'BLEACH 千年血戦篇-訣別譚-',
+          'nameCn': '',
+          'relation': '续集',
+          'imageLarge': 'https://lain.bgm.tv/pic/cover/l/02.jpg',
+        });
+        expect(fromImageLarge.id, 412630);
+        expect(fromImageLarge.displayName, 'BLEACH 千年血戦篇-訣別譚-');
+        expect(
+          fromImageLarge.imageUrl,
+          'https://lain.bgm.tv/pic/cover/l/02.jpg',
+        );
+      },
+    );
+
+    test(
+      'SubjectRelation parses nested images {common, large, medium, grid}',
+      () {
+        final fromCommon = SubjectRelation.fromJson({
+          'id': 10,
+          'name': 'Movie A',
+          'nameCn': '剧场版 A',
+          'relation': '剧场版',
+          'images': {
+            'common': 'https://lain.bgm.tv/common.jpg',
+            'large': 'https://lain.bgm.tv/large.jpg',
+            'medium': 'https://lain.bgm.tv/medium.jpg',
+            'grid': 'https://lain.bgm.tv/grid.jpg',
+          },
+        });
+        expect(fromCommon.imageUrl, 'https://lain.bgm.tv/common.jpg');
+
+        final fromGridFallback = SubjectRelation.fromJson({
+          'id': 11,
+          'name': 'OVA B',
+          'relation': '番外篇',
+          'images': {'common': '', 'grid': 'https://lain.bgm.tv/grid-only.jpg'},
+        });
+        expect(fromGridFallback.imageUrl, 'https://lain.bgm.tv/grid-only.jpg');
+      },
+    );
+
+    test('SubjectDetail parses string and numeric platform codes safely', () {
+      final stringPlatform = SubjectDetail.fromJson(
+        baseDetailJson()..['platform'] = '剧场版',
+      );
+      expect(stringPlatform.platform, '剧场版');
+
+      final numericTv = SubjectDetail.fromJson(
+        baseDetailJson()..['platform'] = 1,
+      );
+      expect(numericTv.platform, 'TV');
+
+      final numericMovie = SubjectDetail.fromJson(
+        baseDetailJson()..['platform'] = 3,
+      );
+      expect(numericMovie.platform, '剧场版');
+
+      final absentPlatform = SubjectDetail.fromJson(baseDetailJson());
+      expect(absentPlatform.platform, isNull);
+    });
+
+    test(
+      'SubjectDetail parses relations array and skips malformed entries',
+      () {
+        final detail = SubjectDetail.fromJson(
+          baseDetailJson()
+            ..['relations'] = [
+              {
+                'id': 1600,
+                'name': 'BLEACH',
+                'nameCn': '死神',
+                'relation': '前传',
+                'images': {'common': 'https://lain.bgm.tv/1600.jpg'},
+              },
+              'not-a-map',
+              {'name': 'missing-id', 'relation': '续集'},
+              {'id': 999}, // missing name
+              {
+                'id': 412630,
+                'name': 'BLEACH 千年血戦篇-訣別譚-',
+                'nameCn': '境·界 千年血战篇-诀别谭-',
+                'relation': '续集',
+                'image': 'https://lain.bgm.tv/412630.jpg',
+              },
+            ],
+        );
+
+        expect(detail.relations, hasLength(2));
+        expect(detail.relations[0].id, 1600);
+        expect(detail.relations[0].displayName, '死神');
+        expect(detail.relations[0].relation, '前传');
+        expect(detail.relations[0].imageUrl, 'https://lain.bgm.tv/1600.jpg');
+        expect(detail.relations[1].id, 412630);
+        expect(detail.relations[1].relation, '续集');
+      },
+    );
+
+    test(
+      'SubjectDetail parses live AniSubjectRelations map shape and defaults empty',
+      () {
+        final fromAniMap = SubjectDetail.fromJson(
+          baseDetailJson()
+            ..['relations'] = {
+              'subjectId': 302286,
+              'seriesMainSubjectIds': [1600, 302286],
+              'seriesMainSubjectNames': ['BLEACH', '死神', '境·界 千年血战篇'],
+              'sequelSubjects': [412630],
+              'sequelSubjectNames': ['BLEACH 千年血戦篇-訣別譚-', '境·界 千年血战篇-诀别谭-'],
+            },
+        );
+        expect(fromAniMap.relations, hasLength(1));
+        expect(fromAniMap.relations.single.id, 412630);
+        expect(fromAniMap.relations.single.displayName, '境·界 千年血战篇-诀别谭-');
+        expect(fromAniMap.relations.single.relation, '续集');
+
+        final absent = SubjectDetail.fromJson(baseDetailJson());
+        expect(absent.relations, isEmpty);
+      },
+    );
+
+    test(
+      'SubjectDetail parses airingInfo map safely and round-trips new fields',
+      () {
+        final detail = SubjectDetail.fromJson(
+          baseDetailJson()
+            ..['platform'] = 'TV'
+            ..['airingInfo'] = {
+              'begin': '2022-10-10T15:00:00Z',
+              'totalEpisodes': 13,
+            }
+            ..['relations'] = [
+              {
+                'id': 1600,
+                'name': 'BLEACH',
+                'nameCn': '死神',
+                'relation': '前传',
+                'imageUrl': 'https://lain.bgm.tv/1600.jpg',
+              },
+            ],
+        );
+
+        expect(detail.airingInfo, {
+          'begin': '2022-10-10T15:00:00Z',
+          'totalEpisodes': 13,
+        });
+
+        final encoded =
+            jsonDecode(jsonEncode(detail.toJson())) as Map<String, dynamic>;
+        final reparsed = SubjectDetail.fromJson(encoded);
+        expect(reparsed.platform, 'TV');
+        expect(reparsed.airingInfo?['totalEpisodes'], 13);
+        expect(reparsed.relations.single.id, 1600);
+        expect(
+          reparsed.relations.single.imageUrl,
+          'https://lain.bgm.tv/1600.jpg',
+        );
+      },
+    );
+
+    test(
+      'SubjectEpisode parses optional duration and description with null defaults',
+      () {
+        const legacyConstructed = SubjectEpisode(
+          episodeId: 1,
+          sort: 1,
+          ep: '1',
+          type: 'MAIN',
+          name: 'Ep 1',
+          nameCn: '第一话',
+          airdate: '2022-10-10',
+        );
+        expect(legacyConstructed.duration, isNull);
+        expect(legacyConstructed.description, isNull);
+
+        final parsed = SubjectEpisode.fromJson({
+          'episodeId': 1127992,
+          'sort': '1',
+          'ep': '1',
+          'type': 'MAIN',
+          'name': 'THE BLOOD WARFARE',
+          'nameCn': '血战',
+          'airdate': '2022-10-10',
+          'duration': '00:24:07',
+          'description': '死神与灭却师的千年决战拉开帷幕。',
+        });
+        expect(parsed.duration, '00:24:07');
+        expect(parsed.description, '死神与灭却师的千年决战拉开帷幕。');
+
+        final reparsed = SubjectEpisode.fromJson(parsed.toJson());
+        expect(reparsed.duration, '00:24:07');
+        expect(reparsed.description, '死神与灭却师的千年决战拉开帷幕。');
+      },
+    );
   });
 }

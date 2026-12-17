@@ -15,6 +15,7 @@ import 'subject_detail_left_pane.dart';
 import 'subject_detail_main_pane.dart';
 import 'subject_detail_side_pane.dart';
 import 'subject_info_table.dart';
+import 'subject_relations_section.dart';
 import 'subject_title_block.dart';
 
 /// The subject detail page.
@@ -29,14 +30,6 @@ import 'subject_title_block.dart';
 ///    other data source degrades inside its own section;
 /// 3. the wide-vs-narrow layout branch at
 ///    [subjectDetailThreeColumnBreakpoint].
-///
-/// The wide branch delegates all section content to the pane widgets and
-/// the leaf widgets they compose -- do not add section markup there. The
-/// narrow branch (`_narrow`) is the one exception: it re-arranges the same
-/// leaf widgets (`SubjectCover`, `SubjectTitleBlock`,
-/// `ContinueWatchingButton`, `SubjectCollectionActionButton`,
-/// `SubjectCollectionStats`, `SubjectInfoTable`) directly, since the
-/// narrow layout's ordering differs from `SubjectDetailLeftPane`'s.
 ///
 /// [imageUrl] arrives as a route query parameter because no subject
 /// endpoint returns a cover image (verified against the backend).
@@ -81,7 +74,7 @@ class SubjectDetailScreen extends ConsumerWidget {
                 constraints.maxWidth >= subjectDetailThreeColumnBreakpoint;
             return SingleChildScrollView(
               padding: EdgeInsets.all(pagePadding(context)),
-              child: isWide ? _wide() : _narrow(ref, subject),
+              child: isWide ? _wide(subject) : _narrow(ref, subject),
             );
           },
         ),
@@ -89,7 +82,8 @@ class SubjectDetailScreen extends ConsumerWidget {
     );
   }
 
-  Widget _wide() {
+  Widget _wide(SubjectDetail subject) {
+    final platform = subject.platform;
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -103,10 +97,27 @@ class SubjectDetailScreen extends ConsumerWidget {
         ),
         const SizedBox(width: 24),
         Expanded(
-          child: SubjectDetailMainPane(
-            subjectId: subjectId,
-            subjectName: subjectName,
-            now: now,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (platform != null && platform.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: _PlatformBadge(platform: platform),
+                  ),
+                ),
+              SubjectDetailMainPane(
+                subjectId: subjectId,
+                subjectName: subjectName,
+                now: now,
+              ),
+              if (subject.relations.isNotEmpty) ...[
+                const SizedBox(height: 16),
+                SubjectRelationsSection(relations: subject.relations),
+              ],
+            ],
           ),
         ),
         const SizedBox(width: 24),
@@ -128,6 +139,7 @@ class SubjectDetailScreen extends ConsumerWidget {
             .watch(subjectMainEpisodesControllerProvider(subjectId: subjectId))
             .value ??
         const [];
+    final platform = subject.platform;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -141,6 +153,14 @@ class SubjectDetailScreen extends ConsumerWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (platform != null && platform.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: _PlatformBadge(platform: platform),
+                      ),
+                    ),
                   SubjectTitleBlock(
                     subject: subject,
                     // SubjectTitleBlock's episodes param has a MAIN-only
@@ -176,9 +196,40 @@ class SubjectDetailScreen extends ConsumerWidget {
           showTitle: false,
           now: now,
         ),
+        if (subject.relations.isNotEmpty) ...[
+          const SizedBox(height: 16),
+          SubjectRelationsSection(relations: subject.relations),
+        ],
         const SizedBox(height: 16),
         SubjectDetailSidePane(subjectId: subjectId),
       ],
+    );
+  }
+}
+
+class _PlatformBadge extends StatelessWidget {
+  const _PlatformBadge({required this.platform});
+
+  final String platform;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Container(
+      key: const ValueKey('subject-platform-badge'),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: colorScheme.secondaryContainer,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        platform,
+        style: theme.textTheme.labelSmall?.copyWith(
+          color: colorScheme.onSecondaryContainer,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
     );
   }
 }
