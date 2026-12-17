@@ -22,7 +22,7 @@ class _FakeAuthController extends AuthController {
   }
 }
 
-Widget wrap(
+Widget _wrap(
   AuthState initialState, {
   void Function(_FakeAuthController)? capture,
 }) {
@@ -36,7 +36,7 @@ Widget wrap(
 
 void main() {
   testWidgets('shows a login button when unauthenticated', (tester) async {
-    await tester.pumpWidget(wrap(const AuthUnauthenticated()));
+    await tester.pumpWidget(_wrap(const AuthUnauthenticated()));
 
     expect(find.text('Log in with Bangumi'), findsOneWidget);
   });
@@ -46,7 +46,7 @@ void main() {
   ) async {
     _FakeAuthController? controller;
     await tester.pumpWidget(
-      wrap(const AuthUnauthenticated(), capture: (c) => controller = c),
+      _wrap(const AuthUnauthenticated(), capture: (c) => controller = c),
     );
 
     await tester.tap(find.text('Log in with Bangumi'));
@@ -58,26 +58,26 @@ void main() {
   testWidgets('shows a progress indicator while awaiting browser', (
     tester,
   ) async {
-    await tester.pumpWidget(wrap(const AuthAwaitingBrowser('req-1')));
+    await tester.pumpWidget(_wrap(const AuthAwaitingBrowser('req-1')));
 
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 
   testWidgets('shows a progress indicator while polling', (tester) async {
-    await tester.pumpWidget(wrap(const AuthPolling('req-1')));
+    await tester.pumpWidget(_wrap(const AuthPolling('req-1')));
 
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
   });
 
   testWidgets('shows the user id when authenticated', (tester) async {
-    await tester.pumpWidget(wrap(const AuthAuthenticated('user-42')));
+    await tester.pumpWidget(_wrap(const AuthAuthenticated('user-42')));
 
     expect(find.textContaining('user-42'), findsOneWidget);
   });
 
   testWidgets('shows the error message on error', (tester) async {
     await tester.pumpWidget(
-      wrap(const AuthError(UnknownAppError('network down'))),
+      _wrap(const AuthError(UnknownAppError('network down'))),
     );
 
     expect(find.textContaining('network down'), findsOneWidget);
