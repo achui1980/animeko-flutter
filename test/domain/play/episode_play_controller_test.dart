@@ -7,9 +7,9 @@ import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/episode_play_controller.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:drift/native.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:riverpod/riverpod.dart';
 
 class _FakeEpisode implements MediaEpisode {
   const _FakeEpisode(this.sourceId, this.title);
@@ -127,42 +127,92 @@ void main() {
       },
     );
 
-    test(
-      'finds a local download made from a different source than the one '
-      'currently being played (design doc 2.4 -- cross-source lookup by '
-      'subjectId+title, not the exact episodeKey)',
-      () async {
-        // Playing from source "b" (e.g. mikan, not downloadable), but the
-        // completed download on disk was auto-selected from source "a"
-        // (e.g. anime1) for the same subject+title -- its episodeKey
-        // therefore does NOT match `'42::b::1'`.
-        final episode = MergedEpisode(
-          episode: const _FakeEpisode('b', '1'),
-          sourceId: 'b',
-        );
-        await repository.upsert(
-          const DownloadedEpisodeWrite(
-            sourceId: 'a',
-            subjectId: 42,
-            episodeKey: '42::a::1',
-            subjectName: '测试番剧',
-            episodeLabel: '1',
-            localPath: '/offline/video.mp4',
-            format: 'mp4',
-            status: DownloadStatus.completed,
-          ),
-        );
-        when(() => sourceB.resolvePlayback(episode.episode)).thenAnswer(
-          (_) async => const [_FakePlaybackSource('https://cdn/video.mp4')],
-        );
+    test('finds a local download made from a different source than the one '
+        'currently being played (design doc 2.4 -- cross-source lookup by '
+        'subjectId+title, not the exact episodeKey)', () async {
+      // Playing from source "b" (e.g. mikan, not downloadable), but the
+      // completed download on disk was auto-selected from source "a"
+      // (e.g. anime1) for the same subject+title -- its episodeKey
+      // therefore does NOT match `'42::b::1'`.
+      final episode = MergedEpisode(
+        episode: const _FakeEpisode('b', '1'),
+        sourceId: 'b',
+      );
+      await repository.upsert(
+        const DownloadedEpisodeWrite(
+          sourceId: 'a',
+          subjectId: 42,
+          episodeKey: '42::a::1',
+          subjectName: '测试番剧',
+          episodeLabel: '1',
+          localPath: '/offline/video.mp4',
+          format: 'mp4',
+          status: DownloadStatus.completed,
+        ),
+      );
+      when(() => sourceB.resolvePlayback(episode.episode)).thenAnswer(
+        (_) async => const [_FakePlaybackSource('https://cdn/video.mp4')],
+      );
 
-        final candidates = await container.read(
-          episodePlayControllerProvider(episode: episode, subjectId: 42).future,
-        );
+      final candidates = await container.read(
+        episodePlayControllerProvider(episode: episode, subjectId: 42).future,
+      );
 
-        expect(candidates.first, isA<LocalFilePlaybackSource>());
-        expect(candidates.first.url, '/offline/video.mp4');
-      },
-    );
+      expect(candidates.first, isA<LocalFilePlaybackSource>());
+      expect(candidates.first.url, '/offline/video.mp4');
+    });
+
+    test('returns LocalFilePlaybackSource directly without hitting MediaSource '
+        'when episode is LocalDownloadedEpisode', () async {
+      final episode = MergedEpisode(
+        episode: const LocalDownloadedEpisode(
+          sourceId: 'unknown-offline-source',
+          title: '01',
+          localPath: '/offline/direct_ep01.mp4',
+        ),
+        sourceId: 'unknown-offline-source',
+      );
+
+      final candidates = await container.read(
+        episodePlayControllerProvider(episode: episode, subjectId: 42).future,
+      );
+
+      expect(candidates, hasLength(1));
+      expect(candidates.single, isA<LocalFilePlaybackSource>());
+      expect(candidates.single.url, '/offline/direct_ep01.mp4');
+      verifyNever(() => sourceA.resolvePlayback(any()));
+      verifyNever(() => sourceB.resolvePlayback(any()));
+    });
+
+    test('falls back to LocalFilePlaybackSource when resolvePlayback throws '
+        '(true offline mode) and a completed local download exists', () async {
+      final episode = MergedEpisode(
+        episode: const _FakeEpisode('a', '01'),
+        sourceId: 'a',
+      );
+      await repository.upsert(
+        const DownloadedEpisodeWrite(
+          sourceId: 'a',
+          subjectId: 42,
+          episodeKey: '42::a::01',
+          subjectName: '测试番剧',
+          episodeLabel: '01',
+          localPath: '/offline/ep01.mp4',
+          format: 'mp4',
+          status: DownloadStatus.completed,
+        ),
+      );
+      when(
+        () => sourceA.resolvePlayback(episode.episode),
+      ).thenThrow(Exception('SocketException: Failed host lookup'));
+
+      final candidates = await container.read(
+        episodePlayControllerProvider(episode: episode, subjectId: 42).future,
+      );
+
+      expect(candidates, hasLength(1));
+      expect(candidates.single, isA<LocalFilePlaybackSource>());
+      expect(candidates.single.url, '/offline/ep01.mp4');
+    });
   });
 }

@@ -122,3 +122,45 @@ final class MikanSubjectLocatorProvider
 
 String _$mikanSubjectLocatorHash() =>
     r'6fdf5f88517871318cb66a667f82bc856f527c7a';
+
+@ProviderFor(mikanRssMediaSource)
+final mikanRssMediaSourceProvider = MikanRssMediaSourceProvider._();
+
+final class MikanRssMediaSourceProvider
+    extends $FunctionalProvider<RssMediaSource, RssMediaSource, RssMediaSource>
+    with $Provider<RssMediaSource> {
+  MikanRssMediaSourceProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'mikanRssMediaSourceProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$mikanRssMediaSourceHash();
+
+  @$internal
+  @override
+  $ProviderElement<RssMediaSource> $createElement($ProviderPointer pointer) =>
+      $ProviderElement(pointer);
+
+  @override
+  RssMediaSource create(Ref ref) {
+    return mikanRssMediaSource(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(RssMediaSource value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<RssMediaSource>(value),
+    );
+  }
+}
+
+String _$mikanRssMediaSourceHash() =>
+    r'db2da50be78d9f8abcece47f60471ce054726003';

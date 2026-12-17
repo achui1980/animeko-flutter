@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:animeko_flutter/data/torrent/rqbit_engine.dart';
@@ -33,6 +36,110 @@ void main() {
           ],
         );
         expect(result.pickVideoFile(), 1);
+      },
+    );
+
+    test('matches episodeInSet across common fansub naming conventions and '
+        'ignores resolution/codec numbers and subtitle sidecars', () {
+      const bracketPack = AddTorrentResult(
+        id: 1,
+        files: [
+          TorrentFileInfo(
+            index: 0,
+            name: 'Season 01/[Sakurato] Frieren [01][HEVC-10bit 1080p AAC].mkv',
+            length: 900,
+          ),
+          TorrentFileInfo(
+            index: 1,
+            name:
+                'Season 01/[Sakurato] Frieren [02v2][HEVC-10bit 1080p AAC].mkv',
+            length: 850,
+          ),
+          TorrentFileInfo(
+            index: 2,
+            name:
+                'Season 01/[Sakurato] Frieren [02v2][HEVC-10bit 1080p AAC].ass',
+            length: 9999,
+          ),
+          TorrentFileInfo(
+            index: 3,
+            name:
+                'Season 01/[Sakurato] Frieren [03][HEVC-10bit 2160p x265].mp4',
+            length: 2000,
+          ),
+        ],
+      );
+      expect(bracketPack.pickVideoFile(episodeInSet: 1), 0);
+      expect(bracketPack.pickVideoFile(episodeInSet: 2), 1);
+      expect(bracketPack.pickVideoFile(episodeInSet: 3), 3);
+
+      const dashAndEpPack = AddTorrentResult(
+        id: 2,
+        files: [
+          TorrentFileInfo(
+            index: 0,
+            name: '[SubsPlease] Show - 05 (1080p) [1080264A].mkv',
+            length: 700,
+          ),
+          TorrentFileInfo(
+            index: 1,
+            name: 'Show.S01E06.720p.x264.mp4',
+            length: 500,
+          ),
+          TorrentFileInfo(
+            index: 2,
+            name: '[LoliHouse] Show - EP07 [WebRip 1080p HEVC-10bit].mkv',
+            length: 650,
+          ),
+          TorrentFileInfo(
+            index: 3,
+            name: '[某字幕组] 孤独摇滚 第08话 [1080P][x264].mp4',
+            length: 600,
+          ),
+          TorrentFileInfo(
+            index: 4,
+            name: '[某字幕组] 孤独摇滚 第09集 [720p].mp4',
+            length: 450,
+          ),
+        ],
+      );
+      expect(dashAndEpPack.pickVideoFile(episodeInSet: 5), 0);
+      expect(dashAndEpPack.pickVideoFile(episodeInSet: 6), 1);
+      expect(dashAndEpPack.pickVideoFile(episodeInSet: 7), 2);
+      expect(dashAndEpPack.pickVideoFile(episodeInSet: 8), 3);
+      expect(dashAndEpPack.pickVideoFile(episodeInSet: 9), 4);
+    });
+
+    test(
+      'picks largest matching video when multiple qualities exist for same episode, '
+      'and falls back to largest video when episodeInSet has no match',
+      () {
+        const multiQuality = AddTorrentResult(
+          id: 3,
+          files: [
+            TorrentFileInfo(
+              index: 0,
+              name: '[Group] Show [01][720p][x264].mp4',
+              length: 300,
+            ),
+            TorrentFileInfo(
+              index: 1,
+              name: '[Group] Show [01][1080p][x265].mkv',
+              length: 800,
+            ),
+            TorrentFileInfo(
+              index: 2,
+              name: '[Group] Show [02][2160p][x265].mkv',
+              length: 2500,
+            ),
+          ],
+        );
+        expect(multiQuality.pickVideoFile(episodeInSet: 1), 1);
+        // Episode 99 does not exist -> falls back to largest video (index 2).
+        expect(multiQuality.pickVideoFile(episodeInSet: 99), 2);
+        // Resolution/codec numbers like 1080 or 264 must NOT match as episode numbers.
+        expect(multiQuality.pickVideoFile(episodeInSet: 720), 2);
+        expect(multiQuality.pickVideoFile(episodeInSet: 264), 2);
       },
     );
   });
@@ -176,6 +283,16 @@ void main() {
       );
     });
 
+    test('finds a Cargo install under HOME/.cargo/bin/rqbit', () {
+      expect(
+        resolve(
+          environment: const {'PATH': guiPath, 'HOME': '/Users/alice'},
+          existing: {'/Users/alice/.cargo/bin/rqbit'},
+        ),
+        '/Users/alice/.cargo/bin/rqbit',
+      );
+    });
+
     test('throws an actionable error listing where it looked', () {
       Object? error;
       try {
@@ -194,5 +311,118 @@ void main() {
         contains(bundled),
       );
     });
+  });
+
+  group('RqbitEngine lifecycle & temp directory management', () {
+    late Directory sandboxTempRoot;
+
+    setUp(() async {
+      sandboxTempRoot = await Directory.systemTemp.createTemp(
+        'rqbit_engine_test_root_',
+      );
+    });
+
+    tearDown(() async {
+      if (await sandboxTempRoot.exists()) {
+        await sandboxTempRoot.delete(recursive: true);
+      }
+    });
+
+    test(
+      'shutdown closes Dio and deletes the tracked output directory',
+      () async {
+        final activeDir = await sandboxTempRoot.createTemp('animeko_bt_');
+        await File('${activeDir.path}/piece.bin').writeAsBytes([1, 2, 3, 4]);
+
+        final dio = MockDio();
+        final engine = RqbitEngine.forTesting(
+          dio,
+          port: 3030,
+          outputDir: activeDir.path,
+        );
+
+        await engine.shutdown();
+
+        verify(() => dio.close(force: true)).called(1);
+        expect(await activeDir.exists(), isFalse);
+      },
+    );
+
+    test(
+      'getTempCacheSizeBytes and cleanupStaleTempDirs count and remove stale '
+      'animeko_bt_ dirs while skipping active running engine dirs',
+      () async {
+        final activeDir = await sandboxTempRoot.createTemp(
+          'animeko_bt_active_',
+        );
+        await File(
+          '${activeDir.path}/live.bin',
+        ).writeAsBytes(List<int>.filled(100, 1));
+
+        final staleDir1 = await sandboxTempRoot.createTemp(
+          'animeko_bt_stale1_',
+        );
+        await File(
+          '${staleDir1.path}/old1.bin',
+        ).writeAsBytes(List<int>.filled(40, 2));
+
+        final staleDir2 = await sandboxTempRoot.createTemp(
+          'animeko_bt_stale2_',
+        );
+        final nested = await Directory('${staleDir2.path}/sub').create();
+        await File(
+          '${nested.path}/old2.bin',
+        ).writeAsBytes(List<int>.filled(60, 3));
+
+        final unrelatedDir = await sandboxTempRoot.createTemp('other_app_');
+        await File(
+          '${unrelatedDir.path}/keep.bin',
+        ).writeAsBytes(List<int>.filled(500, 4));
+
+        final dio = MockDio();
+        final engine = RqbitEngine.forTesting(
+          dio,
+          port: 3030,
+          outputDir: activeDir.path,
+        );
+        addTearDown(engine.shutdown);
+
+        final staleBytes = await RqbitEngine.getTempCacheSizeBytes(
+          tempRoot: sandboxTempRoot,
+        );
+        expect(
+          staleBytes,
+          100,
+        ); // 40 + 60, excluding active (100) & unrelated (500)
+
+        await RqbitEngine.cleanupStaleTempDirs(tempRoot: sandboxTempRoot);
+
+        expect(await staleDir1.exists(), isFalse);
+        expect(await staleDir2.exists(), isFalse);
+        expect(await activeDir.exists(), isTrue);
+        expect(await unrelatedDir.exists(), isTrue);
+        expect(
+          await RqbitEngine.getTempCacheSizeBytes(tempRoot: sandboxTempRoot),
+          0,
+        );
+      },
+    );
+
+    test(
+      'rqbitEngineProvider shuts down engine when container disposes',
+      () async {
+        final activeDir = await sandboxTempRoot.createTemp('animeko_bt_prov_');
+        await File('${activeDir.path}/chunk.bin').writeAsBytes([1, 2, 3]);
+
+        final container = ProviderContainer();
+        final engine = container.read(rqbitEngineProvider);
+        engine.debugSetOutputDir(activeDir.path);
+
+        container.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(await activeDir.exists(), isFalse);
+      },
+    );
   });
 }

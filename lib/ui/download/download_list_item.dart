@@ -11,6 +11,7 @@ class DownloadListItem extends StatelessWidget {
     required this.onCancel,
     required this.onRetry,
     required this.onDelete,
+    this.onPlay,
     super.key,
   });
 
@@ -19,6 +20,7 @@ class DownloadListItem extends StatelessWidget {
   final VoidCallback onCancel;
   final VoidCallback onRetry;
   final Future<void> Function() onDelete;
+  final VoidCallback? onPlay;
 
   @override
   Widget build(BuildContext context) {
@@ -33,8 +35,14 @@ class DownloadListItem extends StatelessWidget {
     final isFailed =
         status == DownloadQueueStatus.failed ||
         row.status == DownloadStatus.failed.name;
+    final isCompleted =
+        !isDownloading &&
+        !isInterrupted &&
+        !isFailed &&
+        row.status == DownloadStatus.completed.name;
 
     return ListTile(
+      onTap: isCompleted ? onPlay : null,
       title: Text(row.subjectName),
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -57,6 +65,18 @@ class DownloadListItem extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 TextButton(onPressed: onRetry, child: const Text('重试')),
+                TextButton(onPressed: onDelete, child: const Text('删除')),
+              ],
+            )
+          : isCompleted
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton.icon(
+                  onPressed: onPlay,
+                  icon: const Icon(Icons.play_arrow_rounded),
+                  label: const Text('播放'),
+                ),
                 TextButton(onPressed: onDelete, child: const Text('删除')),
               ],
             )

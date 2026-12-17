@@ -48,4 +48,4 @@ final class RqbitEngineProvider
   }
 }
 
-String _$rqbitEngineHash() => r'90f76f39b2e3bbbb71b07c2f3f8b8530b4a6dc02';
+String _$rqbitEngineHash() => r'd67dcae5e31ce568dd8e59b39591d2e131a17d18';
