@@ -27,10 +27,10 @@ part 'subject_episode_models.g.dart';
 /// reachable. It also removes the old `limit=100` truncation -- long-running
 /// shows now return their full episode list (航海王: 1155 主线剧集).
 ///
-/// Deliberately lean subset -- `subjectId`/`description`/`disc`/`duration`
-/// are real fields the UI doesn't need (YAGNI); `json_serializable`'s
-/// generated `fromJson` ignores undeclared keys, so omitting them is safe
-/// (same pattern as `SubjectDetail` in `subject_models.dart`).
+/// Deliberately lean subset -- `subjectId`/`disc` are real fields the UI
+/// doesn't need (YAGNI); `json_serializable`'s generated `fromJson` ignores
+/// undeclared keys, so omitting them is safe (same pattern as `SubjectDetail`
+/// in `subject_models.dart`).
 @JsonSerializable()
 class SubjectEpisode {
   const SubjectEpisode({
@@ -41,6 +41,8 @@ class SubjectEpisode {
     required this.name,
     required this.nameCn,
     required this.airdate,
+    this.duration,
+    this.description,
   });
 
   @JsonKey(defaultValue: 0)
@@ -69,6 +71,10 @@ class SubjectEpisode {
 
   @JsonKey(defaultValue: '')
   final String airdate;
+
+  final String? duration;
+
+  final String? description;
 
   /// True for 正片 (main episodes). Used for [SubjectDetail.episodeCount]
   /// (the "话数" count), which deliberately stays MAIN-only -- see

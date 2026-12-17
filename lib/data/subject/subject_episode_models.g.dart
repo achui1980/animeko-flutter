@@ -15,6 +15,8 @@ SubjectEpisode _$SubjectEpisodeFromJson(Map<String, dynamic> json) =>
       name: json['name'] as String? ?? '',
       nameCn: json['nameCn'] as String? ?? '',
       airdate: json['airdate'] as String? ?? '',
+      duration: json['duration'] as String?,
+      description: json['description'] as String?,
     );
 
 Map<String, dynamic> _$SubjectEpisodeToJson(SubjectEpisode instance) =>
@@ -26,4 +28,6 @@ Map<String, dynamic> _$SubjectEpisodeToJson(SubjectEpisode instance) =>
       'name': instance.name,
       'nameCn': instance.nameCn,
       'airdate': instance.airdate,
+      'duration': instance.duration,
+      'description': instance.description,
     };

@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../domain/download/download_queue_controller.dart';
 import '../../domain/play/subject_episodes_controller.dart';
 import '../../domain/subject/subject_detail_controller.dart';
+import '../../domain/subject/subject_episode_progress_controller.dart';
 import '../../domain/subject/subject_main_episodes_controller.dart';
 import '../common/error_retry_view.dart';
 import '../download/download_badge_button.dart';
@@ -12,8 +14,8 @@ import 'episode_number_grid.dart';
 import 'episode_playback_sheet.dart';
 import 'subject_meta_text.dart';
 
-/// 中栏的「选集」区块：标题行（左「选集」，右「连载至 NN · 预定全 NN 话」）
-/// + `EpisodeNumberGrid`。
+/// 中栏的「选集」区块：标题行（左「选集」，右观看进度「已看 X / Y 集」及
+/// 「连载至 NN · 预定全 NN 话」）+ `EpisodeNumberGrid`。
 ///
 /// 标题右侧的进度文案和标题区 meta 行用的是同一个纯函数
 /// [formatEpisodeProgress]，不重复实现。
@@ -31,6 +33,20 @@ class SubjectEpisodesSection extends ConsumerWidget {
   /// 仅测试用：固定「今天」，让「连载至 NN」可断言。
   final DateTime? now;
 
+  Future<void> _runProgressUpdate(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('同步观看进度失败：$error')));
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
@@ -47,6 +63,9 @@ class SubjectEpisodesSection extends ConsumerWidget {
         .watch(subjectDetailControllerProvider(subjectId: subjectId))
         .value
         ?.episodeCount;
+    final episodeStatuses =
+        ref.watch(subjectEpisodeProgressControllerProvider(subjectId)).value ??
+        const <int, EpisodeWatchStatus>{};
 
     return episodesAsync.when(
       loading: () => const Padding(
@@ -63,17 +82,19 @@ class SubjectEpisodesSection extends ConsumerWidget {
       ),
       data: (episodes) {
         if (episodes.isEmpty) return const SizedBox.shrink();
-        // `episodes` here is MAIN+SPECIAL (subjectMainEpisodesControllerProvider
-        // widened to isPlayable), but formatEpisodeProgress's aired/total
-        // counting has a MAIN-only contract (see subject_meta_text.dart) --
-        // filter separately so EpisodeNumberGrid below still gets the merged
-        // list.
         final mainEpisodes = episodes.where((e) => e.isMain).toList();
         final progress = formatEpisodeProgress(
           episodes: mainEpisodes,
           episodeCount: episodeCount,
           now: now,
         );
+        final watchedCount = episodes
+            .where(
+              (e) => episodeStatuses[e.episodeId] == EpisodeWatchStatus.watched,
+            )
+            .length;
+        final orderedIds = episodes.map((e) => e.episodeId).toList();
+
         return Padding(
           padding: const EdgeInsets.only(bottom: 12),
           child: Column(
@@ -82,6 +103,16 @@ class SubjectEpisodesSection extends ConsumerWidget {
               Row(
                 children: [
                   Text('选集', style: theme.textTheme.titleSmall),
+                  if (watchedCount > 0) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '已看 $watchedCount / ${episodes.length} 集',
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        color: theme.colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
                   const Spacer(),
                   Consumer(
                     builder: (context, ref, _) {
@@ -125,6 +156,27 @@ class SubjectEpisodesSection extends ConsumerWidget {
               EpisodeNumberGrid(
                 episodes: episodes,
                 mergedEpisodesAsync: mergedEpisodesAsync,
+                episodeStatuses: episodeStatuses,
+                onEpisodeStatusChange: (episode, status) => _runProgressUpdate(
+                  context,
+                  () => ref
+                      .read(
+                        subjectEpisodeProgressControllerProvider(
+                          subjectId,
+                        ).notifier,
+                      )
+                      .setEpisodeStatus(episode.episodeId, status),
+                ),
+                onMarkWatchedUpTo: (episode) => _runProgressUpdate(
+                  context,
+                  () => ref
+                      .read(
+                        subjectEpisodeProgressControllerProvider(
+                          subjectId,
+                        ).notifier,
+                      )
+                      .markWatchedUpTo(episode.episodeId, orderedIds),
+                ),
                 onEpisodeTap: (ordinalIndex, episode) =>
                     showModalBottomSheet<void>(
                       context: context,

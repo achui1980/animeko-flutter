@@ -30,7 +30,10 @@ const _episode = SubjectEpisode(
   airdate: '2026-07-12',
 );
 
-SubjectDetail _detail() => SubjectDetail(
+SubjectDetail _detail({
+  String? platform,
+  List<SubjectRelation> relations = const [],
+}) => SubjectDetail(
   id: 1,
   name: 'Original Name',
   nameCn: '中文名',
@@ -58,6 +61,8 @@ SubjectDetail _detail() => SubjectDetail(
   ),
   scoreDetails: const {'7': 100},
   episodes: const [_episode],
+  platform: platform,
+  relations: relations,
 );
 
 void main() {
@@ -163,4 +168,52 @@ void main() {
       findsNothing,
     );
   });
+
+  testWidgets('hides platform badge and relations section when empty', (
+    tester,
+  ) async {
+    await pumpAt(tester, const Size(1400, 900));
+
+    expect(find.byKey(const ValueKey('subject-platform-badge')), findsNothing);
+    expect(find.text('关联条目'), findsNothing);
+  });
+
+  testWidgets(
+    'renders platform badge and relations strip in both wide and narrow layouts',
+    (tester) async {
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async => _detail(
+          platform: '剧场版',
+          relations: const [
+            SubjectRelation(
+              id: 412630,
+              name: 'BLEACH 千年血戦篇-訣別譚-',
+              nameCn: '境·界 千年血战篇-诀别谭-',
+              relation: '续集',
+            ),
+          ],
+        ),
+      );
+
+      await pumpAt(tester, const Size(1400, 900));
+      expect(
+        find.byKey(const ValueKey('subject-platform-badge')),
+        findsOneWidget,
+      );
+      expect(find.text('剧场版'), findsOneWidget);
+      expect(find.text('关联条目'), findsOneWidget);
+      expect(find.text('境·界 千年血战篇-诀别谭-'), findsOneWidget);
+      expect(find.text('续集'), findsOneWidget);
+
+      await pumpAt(tester, const Size(800, 900));
+      expect(
+        find.byKey(const ValueKey('subject-platform-badge')),
+        findsOneWidget,
+      );
+      expect(find.text('剧场版'), findsOneWidget);
+      expect(find.text('关联条目'), findsOneWidget);
+      expect(find.text('境·界 千年血战篇-诀别谭-'), findsOneWidget);
+      expect(find.text('续集'), findsOneWidget);
+    },
+  );
 }

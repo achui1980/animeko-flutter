@@ -1,3 +1,5 @@
+import 'package:animeko_flutter/data/auth/secure_token_storage.dart';
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
@@ -9,8 +11,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class MockSubjectApi extends Mock implements SubjectApi {}
+
+class MockSecureTokenStorage extends Mock implements SecureTokenStorage {}
+
+class MockBangumiEpisodeCollectionApi extends Mock
+    implements BangumiEpisodeCollectionApi {}
 
 const episodes = [
   SubjectEpisode(
@@ -160,5 +168,54 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('暂无播放源'), findsOneWidget);
+  });
+
+  testWidgets('hides watched summary when X == 0, then shows 已看 X / Y 集 after '
+      'marking episodes via quick menu', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final tokenStorage = MockSecureTokenStorage();
+    when(() => tokenStorage.readSession()).thenAnswer((_) async => null);
+    final bgmApi = MockBangumiEpisodeCollectionApi();
+    when(
+      () => api.getSubject(1),
+    ).thenAnswer((_) async => detailWith(episodes.toList()));
+
+    await tester.pumpWidget(
+      wrap(
+        const SubjectEpisodesSection(subjectId: 1, subjectName: 'A'),
+        overrides: [
+          ...overrides,
+          secureTokenStorageProvider.overrideWithValue(tokenStorage),
+          bangumiEpisodeCollectionApiProvider.overrideWithValue(bgmApi),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('已看'), findsNothing);
+
+    // Long-press 02 -> 看到本集（含之前集数）
+    await tester.longPress(find.text('02'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('看到本集（含之前集数）'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已看 2 / 3 集'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('episode-watched-badge-11')),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('episode-watched-badge-12')),
+      findsOneWidget,
+    );
+
+    // Long-press 01 -> 撤销标记
+    await tester.longPress(find.text('01'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('撤销标记'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('已看 1 / 3 集'), findsOneWidget);
   });
 }

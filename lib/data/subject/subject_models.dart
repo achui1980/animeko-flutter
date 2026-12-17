@@ -156,14 +156,164 @@ const subjectInfoboxNonStaffKeys = <String>{
   'Copyright',
 };
 
+/// A related subject entry (prequel, sequel, movie, spin-off, etc.) embedded
+/// in `GET /v2/subjects/{id}`.
+///
+/// Hand-written fault-tolerant parser to accommodate multiple wire variants:
+/// `id` vs `subjectId`, `nameCn` vs `name_cn`, and top-level `image` /
+/// `imageLarge` vs nested `images: {common, large, medium, grid}`.
+class SubjectRelation {
+  const SubjectRelation({
+    required this.id,
+    required this.name,
+    this.nameCn,
+    required this.relation,
+    this.imageUrl,
+  });
+
+  final int id;
+  final String name;
+  final String? nameCn;
+  final String relation;
+  final String? imageUrl;
+
+  /// Chinese title when present and non-empty, otherwise original [name].
+  String get displayName =>
+      (nameCn != null && nameCn!.isNotEmpty) ? nameCn! : name;
+
+  /// Fault-tolerant parser returning `null` for malformed items so list
+  /// parsing can skip bad entries without failing the entire subject page.
+  static SubjectRelation? tryFromJson(Object? raw) {
+    if (raw is! Map) return null;
+    final rawId = raw['id'] ?? raw['subjectId'];
+    final id = switch (rawId) {
+      num() => rawId.toInt(),
+      String() => int.tryParse(rawId),
+      _ => null,
+    };
+    if (id == null) return null;
+
+    final rawName = raw['name'];
+    if (rawName is! String || rawName.isEmpty) return null;
+
+    final rawNameCn = raw['nameCn'] ?? raw['name_cn'];
+    final nameCn = rawNameCn is String ? rawNameCn : null;
+
+    final rawRelation = raw['relation'];
+    final relation = (rawRelation is String && rawRelation.isNotEmpty)
+        ? rawRelation
+        : '关联';
+
+    return SubjectRelation(
+      id: id,
+      name: rawName,
+      nameCn: nameCn,
+      relation: relation,
+      imageUrl: _extractRelationImageUrl(raw),
+    );
+  }
+
+  factory SubjectRelation.fromJson(Map<String, dynamic> json) {
+    final parsed = tryFromJson(json);
+    if (parsed == null) {
+      throw FormatException('Invalid SubjectRelation JSON: $json');
+    }
+    return parsed;
+  }
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'name': name,
+    'nameCn': nameCn,
+    'relation': relation,
+    'imageUrl': imageUrl,
+  };
+}
+
+String? _extractRelationImageUrl(Map<dynamic, dynamic> raw) {
+  for (final key in const ['imageUrl', 'image', 'imageLarge', 'imageMedium']) {
+    final value = raw[key];
+    if (value is String && value.isNotEmpty) return value;
+  }
+  final images = raw['images'];
+  if (images is Map) {
+    for (final key in const ['common', 'large', 'medium', 'grid', 'small']) {
+      final value = images[key];
+      if (value is String && value.isNotEmpty) return value;
+    }
+  }
+  return null;
+}
+
+String? _platformFromJson(Object? raw) {
+  if (raw is String) {
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+  if (raw is num) {
+    return switch (raw.toInt()) {
+      1 => 'TV',
+      2 => 'OVA',
+      3 => '剧场版',
+      5 => 'Web',
+      2006 => '动态漫画',
+      _ => null,
+    };
+  }
+  return null;
+}
+
+List<SubjectRelation> _relationsFromJson(Object? raw) {
+  if (raw is List) {
+    final results = <SubjectRelation>[];
+    for (final item in raw) {
+      final parsed = SubjectRelation.tryFromJson(item);
+      if (parsed != null) results.add(parsed);
+    }
+    return results;
+  }
+  if (raw is Map) {
+    if (raw['items'] is List) return _relationsFromJson(raw['items']);
+    if (raw['data'] is List) return _relationsFromJson(raw['data']);
+
+    final sequelIds = raw['sequelSubjects'];
+    final sequelNames = raw['sequelSubjectNames'];
+    if (sequelIds is List && sequelIds.length == 1 && sequelNames is List) {
+      final rawId = sequelIds.first;
+      final id = rawId is num ? rawId.toInt() : null;
+      final names = sequelNames
+          .whereType<String>()
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (id != null && names.isNotEmpty) {
+        return [
+          SubjectRelation(
+            id: id,
+            name: names.first,
+            nameCn: names.length > 1 ? names[1] : null,
+            relation: '续集',
+          ),
+        ];
+      }
+    }
+  }
+  return const [];
+}
+
+List<Map<String, dynamic>> _relationsToJson(List<SubjectRelation> relations) =>
+    relations.map((relation) => relation.toJson()).toList();
+
+Map<String, dynamic>? _airingInfoFromJson(Object? raw) {
+  if (raw is Map) {
+    return Map<String, dynamic>.from(raw);
+  }
+  return null;
+}
+
 /// Response of `GET /v2/subjects/{subjectId}` -- verified against the
 /// real `AniSubjectCollection` model. This is a deliberately lean subset
 /// -- json_serializable's generated `fromJson` ignores undeclared keys,
 /// so omitting fields is safe.
-///
-/// The real wire shape also has `type`/`nsfw`/`metaTags`/`relations`/
-/// `platform`/`airingInfo`/`updatedAt`, none of which the UI needs.
-/// `favorite` and `infobox` ARE parsed (see the fields below).
 @JsonSerializable()
 class SubjectDetail {
   const SubjectDetail({
@@ -182,6 +332,9 @@ class SubjectDetail {
     this.favorite,
     this.infobox,
     this.episodes,
+    this.platform,
+    this.relations = const [],
+    this.airingInfo,
   });
 
   final int id;
@@ -255,6 +408,18 @@ class SubjectDetail {
   /// empty list, which means "this subject genuinely has no episodes". See
   /// [episodeCount].
   final List<SubjectEpisode>? episodes;
+
+  /// Broadcast/release platform label (e.g. `'TV'`, `'剧场版'`, `'Web'`, `'OVA'`).
+  @JsonKey(fromJson: _platformFromJson)
+  final String? platform;
+
+  /// Related subjects (prequels, sequels, theatrical editions, spin-offs).
+  @JsonKey(fromJson: _relationsFromJson, toJson: _relationsToJson)
+  final List<SubjectRelation> relations;
+
+  /// Optional airing schedule metadata (e.g. start time, recurrence/total episodes).
+  @JsonKey(fromJson: _airingInfoFromJson)
+  final Map<String, dynamic>? airingInfo;
 
   /// Count of "main" episodes (`type == "MAIN"`) in [episodes], for the
   /// "作品信息" block's 话数 line.
