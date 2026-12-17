@@ -16,10 +16,12 @@ class EpisodePlayController extends _$EpisodePlayController {
     required MergedEpisode episode,
     required int subjectId,
   }) async {
-    final source = ref
-        .watch(mediaSourcesProvider)
-        .firstWhere((item) => item.id == episode.sourceId);
-    final candidates = await source.resolvePlayback(episode.episode);
+    final rawEpisode = episode.episode;
+    if (rawEpisode is LocalDownloadedEpisode) {
+      return [LocalFilePlaybackSource(rawEpisode.localPath)];
+    }
+
+    final sources = ref.watch(mediaSourcesProvider);
     // Cross-source lookup by subjectId+title (not the exact episodeKey,
     // which is source-specific) -- see the design doc's 2.4 decision.
     // Automatic source selection (`download_source_resolver.dart`) means
@@ -31,7 +33,18 @@ class EpisodePlayController extends _$EpisodePlayController {
     final local = await ref
         .read(downloadedEpisodeRepositoryProvider)
         .findCompletedForEpisode(subjectId, episode.title);
-    if (local == null) return candidates;
-    return [LocalFilePlaybackSource(local.localPath), ...candidates];
+
+    if (local == null) {
+      final source = sources.firstWhere((item) => item.id == episode.sourceId);
+      return source.resolvePlayback(rawEpisode);
+    }
+
+    try {
+      final source = sources.firstWhere((item) => item.id == episode.sourceId);
+      final candidates = await source.resolvePlayback(rawEpisode);
+      return [LocalFilePlaybackSource(local.localPath), ...candidates];
+    } catch (_) {
+      return [LocalFilePlaybackSource(local.localPath)];
+    }
   }
 }

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'rqbit_engine.g.dart';
@@ -25,16 +26,126 @@ class AddTorrentResult {
   final int id;
   final List<TorrentFileInfo> files;
 
+  static const Set<String> _videoExtensions = {
+    '.mp4',
+    '.mkv',
+    '.avi',
+    '.webm',
+    '.mov',
+    '.flv',
+    '.ts',
+    '.m2ts',
+    '.wmv',
+    '.m4v',
+  };
+
+  static const Set<int> _ignoredEpisodeNumbers = {
+    264,
+    265,
+    360,
+    480,
+    540,
+    576,
+    720,
+    848,
+    1080,
+    1440,
+    1920,
+    2160,
+    3840,
+  };
+
+  static final List<RegExp> _episodePatterns = [
+    RegExp(r'第\s*0*(\d{1,3})\s*[话話集]'),
+    RegExp(
+      r'(?:^|[^A-Za-z0-9])(?:S\d{1,2}\s*)?EP?\s*0*(\d{1,3})(?:v\d+)?(?=$|[^A-Za-z0-9])',
+      caseSensitive: false,
+    ),
+    RegExp(r'[\[【]\s*0*(\d{1,3})(?:v\d+)?\s*[\]】]'),
+    RegExp(r'-\s*0*(\d{1,3})(?:v\d+)?(?=\s|\[|\(|$|\.)'),
+  ];
+
   /// Picks which file inside a (possibly multi-file) torrent to stream.
-  /// v1 heuristic: pick the largest file. [episodeInSet] is accepted for
-  /// forward-compatibility with multi-file-per-episode torrents but is not
-  /// yet used to disambiguate (see design doc Limitations section).
+  ///
+  /// When [episodeInSet] is provided and the torrent contains multiple video
+  /// files (such as a season pack), matches the filename's episode number and
+  /// picks the largest matching video file; falls back to the largest video
+  /// file when no filename matches.
   int pickVideoFile({int? episodeInSet}) {
-    var best = files.first;
-    for (final file in files) {
+    final videoFiles = files.where((f) => _isVideoFile(f.name)).toList();
+    final pool = videoFiles.isNotEmpty ? videoFiles : files;
+
+    if (episodeInSet != null && pool.length > 1) {
+      final matches = [
+        for (final file in pool)
+          if (_parseEpisodeNumber(file.name) == episodeInSet) file,
+      ];
+      if (matches.isNotEmpty) {
+        return _largestFile(matches).index;
+      }
+    }
+
+    return _largestFile(pool).index;
+  }
+
+  static TorrentFileInfo _largestFile(List<TorrentFileInfo> candidates) {
+    var best = candidates.first;
+    for (final file in candidates) {
       if (file.length > best.length) best = file;
     }
-    return best.index;
+    return best;
+  }
+
+  static bool _isVideoFile(String path) {
+    final dot = path.lastIndexOf('.');
+    if (dot < 0) return false;
+    return _videoExtensions.contains(path.substring(dot).toLowerCase());
+  }
+
+  static int? _parseEpisodeNumber(String fullPath) {
+    final slashIdx = fullPath.lastIndexOf('/');
+    final backslashIdx = fullPath.lastIndexOf(r'\');
+    final sepIdx = slashIdx > backslashIdx ? slashIdx : backslashIdx;
+    var stem = sepIdx >= 0 ? fullPath.substring(sepIdx + 1) : fullPath;
+    final dotIdx = stem.lastIndexOf('.');
+    if (dotIdx > 0) {
+      stem = stem.substring(0, dotIdx);
+    }
+
+    // Strip resolution, codec, bit-depth, audio channel, and CRC32 tokens so
+    // numbers like 1080p, 720p, x264, x265, 10bit, or [1080264A] never match.
+    final cleaned = stem
+        .replaceAll(RegExp(r'\[[0-9A-Fa-f]{8}\]'), ' ')
+        .replaceAll(RegExp(r'\d{3,4}\s*[xX×]\s*\d{3,4}'), ' ')
+        .replaceAll(RegExp(r'\b\d{3,4}[pPiI]\b'), ' ')
+        .replaceAll(
+          RegExp(
+            r'(?:^|[^A-Za-z0-9])(?:x|h\.?|hevc-|avc-)?(?:264|265)(?=$|[^A-Za-z0-9])',
+            caseSensitive: false,
+          ),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(r'\b(?:8|10|12)\s*-?\s*bit\b', caseSensitive: false),
+          ' ',
+        )
+        .replaceAll(
+          RegExp(
+            r'\b(?:aac|ddp|flac|eac3|ac3|opus|mp3)\s*\d(?:\.\d)?\b',
+            caseSensitive: false,
+          ),
+          ' ',
+        );
+
+    for (final pattern in _episodePatterns) {
+      for (final match in pattern.allMatches(cleaned)) {
+        final value = int.tryParse(match.group(1)!);
+        if (value != null && !_ignoredEpisodeNumbers.contains(value)) {
+          return value;
+        }
+      }
+    }
+    return null;
   }
 }
 
@@ -67,39 +178,64 @@ class RqbitEngine {
 
   /// Test-only constructor that skips process management and talks to a
   /// pre-configured [Dio] on a fixed port.
-  RqbitEngine.forTesting(Dio dio, {required int port})
+  RqbitEngine.forTesting(Dio dio, {required int port, String? outputDir})
     : _dio = dio,
-      _port = port;
+      _port = port,
+      _outputDir = outputDir {
+    if (outputDir != null) {
+      _activeOutputDirs.add(outputDir);
+    }
+  }
+
+  static const String _tempDirPrefix = 'animeko_bt_';
+  static final Set<String> _activeOutputDirs = <String>{};
 
   Dio? _dio;
   int? _port;
   Process? _process;
+  String? _outputDir;
+
+  @visibleForTesting
+  void debugSetOutputDir(String dirPath) {
+    _outputDir = dirPath;
+    _activeOutputDirs.add(dirPath);
+  }
 
   Future<void> ensureStarted() async {
     if (_process != null && _port != null) return;
+    if (_outputDir != null) {
+      await _cleanupOutputDir();
+    }
 
-    final process = await Process.start(_rqbitBinaryPath(), [
-      '--http-api-listen-addr',
-      '127.0.0.1:0',
-      // rqbit's `--listen-port 0` does NOT mean "pick a random port" for
-      // the `server` subcommand -- it falls back to the hardcoded
-      // default of 4240 regardless (verified empirically: two instances
-      // both passed `--listen-port 0` and the second still failed with
-      // "Address already in use" on 4240). So we reserve an actual free
-      // ephemeral port ourselves and pass its number explicitly. This
-      // avoids collisions with a leftover rqbit process from a previous
-      // run (e.g. after a force-quit that skipped shutdown()), another
-      // app using rqbit, etc. -- which otherwise makes rqbit exit before
-      // ever printing "started HTTP API", and _readAssignedPort() throw
-      // "Bad state: No element" on the exhausted stdout stream.
-      '--listen-port',
-      '${await _reserveEphemeralPort()}',
-      '--disable-upnp-port-forward',
-      '--disable-dht-persistence',
-      'server',
-      'start',
-      await _downloadDir(),
-    ]);
+    final outputDir = await _downloadDir();
+    Process process;
+    try {
+      process = await Process.start(_rqbitBinaryPath(), [
+        '--http-api-listen-addr',
+        '127.0.0.1:0',
+        // rqbit's `--listen-port 0` does NOT mean "pick a random port" for
+        // the `server` subcommand -- it falls back to the hardcoded
+        // default of 4240 regardless (verified empirically: two instances
+        // both passed `--listen-port 0` and the second still failed with
+        // "Address already in use" on 4240). So we reserve an actual free
+        // ephemeral port ourselves and pass its number explicitly. This
+        // avoids collisions with a leftover rqbit process from a previous
+        // run (e.g. after a force-quit that skipped shutdown()), another
+        // app using rqbit, etc. -- which otherwise makes rqbit exit before
+        // ever printing "started HTTP API", and _readAssignedPort() throw
+        // "Bad state: No element" on the exhausted stdout stream.
+        '--listen-port',
+        '${await _reserveEphemeralPort()}',
+        '--disable-upnp-port-forward',
+        '--disable-dht-persistence',
+        'server',
+        'start',
+        outputDir,
+      ]);
+    } catch (_) {
+      await _cleanupOutputDir();
+      rethrow;
+    }
     unawaited(
       process.exitCode.then((_) {
         // Only clear state if this exit event belongs to the process we are
@@ -122,6 +258,7 @@ class RqbitEngine {
       // half-started process and leave fields null so a later
       // ensureStarted() call starts fresh instead of leaking this process.
       process.kill();
+      await _cleanupOutputDir();
       rethrow;
     }
     _process = process;
@@ -177,6 +314,68 @@ class RqbitEngine {
     _process?.kill();
     _process = null;
     _port = null;
+    _dio?.close(force: true);
+    _dio = null;
+    await _cleanupOutputDir();
+  }
+
+  Future<void> _cleanupOutputDir() async {
+    final dirPath = _outputDir;
+    _outputDir = null;
+    if (dirPath == null) return;
+    _activeOutputDirs.remove(dirPath);
+    try {
+      await Directory(dirPath).delete(recursive: true);
+    } catch (_) {}
+  }
+
+  /// Calculates total bytes used by stale `animeko_bt_*` temp directories
+  /// under [tempRoot] (defaults to [Directory.systemTemp]), skipping any
+  /// directory currently in use by a running [RqbitEngine].
+  static Future<int> getTempCacheSizeBytes({Directory? tempRoot}) async {
+    final dirs = await _listStaleTempDirs(tempRoot ?? Directory.systemTemp);
+    var total = 0;
+    for (final dir in dirs) {
+      try {
+        await for (final entity in dir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            try {
+              total += await entity.length();
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+    return total;
+  }
+
+  /// Recursively deletes stale `animeko_bt_*` temp directories under
+  /// [tempRoot] (defaults to [Directory.systemTemp]), skipping any directory
+  /// currently in use by a running [RqbitEngine].
+  static Future<void> cleanupStaleTempDirs({Directory? tempRoot}) async {
+    final dirs = await _listStaleTempDirs(tempRoot ?? Directory.systemTemp);
+    for (final dir in dirs) {
+      try {
+        await dir.delete(recursive: true);
+      } catch (_) {}
+    }
+  }
+
+  static Future<List<Directory>> _listStaleTempDirs(Directory root) async {
+    final result = <Directory>[];
+    try {
+      await for (final entity in root.list(followLinks: false)) {
+        if (entity is Directory &&
+            _basename(entity.path).startsWith(_tempDirPrefix) &&
+            !_activeOutputDirs.contains(entity.path)) {
+          result.add(entity);
+        }
+      }
+    } catch (_) {}
+    return result;
   }
 
   Dio get _dioClient => _dio!;
@@ -227,6 +426,7 @@ class RqbitEngine {
   }) {
     final executableName = Platform.isWindows ? 'rqbit.exe' : 'rqbit';
     final override = environment['ANIMEKO_RQBIT_PATH'];
+    final home = environment['HOME'] ?? environment['USERPROFILE'];
     final candidates = <String>[
       if (override != null && override.isNotEmpty) override,
       // macOS bundle layout: Contents/MacOS/<exe> -> Contents/Resources/<exe>.
@@ -243,6 +443,8 @@ class RqbitEngine {
       '/opt/homebrew/bin/$executableName',
       '/usr/local/bin/$executableName',
       '/opt/local/bin/$executableName',
+      if (home != null && home.isNotEmpty)
+        _join([home, '.cargo', 'bin', executableName]),
     ];
 
     for (final candidate in candidates) {
@@ -265,8 +467,21 @@ class RqbitEngine {
       )
       .join(Platform.pathSeparator);
 
+  static String _basename(String path) {
+    var normalized = path;
+    while (normalized.length > 1 &&
+        normalized.endsWith(Platform.pathSeparator)) {
+      normalized = normalized.substring(0, normalized.length - 1);
+    }
+    final index = normalized.lastIndexOf(Platform.pathSeparator);
+    if (index < 0) return normalized;
+    return normalized.substring(index + 1);
+  }
+
   Future<String> _downloadDir() async {
-    final dir = await Directory.systemTemp.createTemp('animeko_bt_');
+    final dir = await Directory.systemTemp.createTemp(_tempDirPrefix);
+    _outputDir = dir.path;
+    _activeOutputDirs.add(dir.path);
     return dir.path;
   }
 
@@ -310,4 +525,10 @@ class RqbitEngine {
 }
 
 @Riverpod(keepAlive: true)
-RqbitEngine rqbitEngine(Ref ref) => RqbitEngine();
+RqbitEngine rqbitEngine(Ref ref) {
+  final engine = RqbitEngine();
+  ref.onDispose(() {
+    unawaited(engine.shutdown());
+  });
+  return engine;
+}

@@ -5,19 +5,17 @@ import 'package:animeko_flutter/ui/download/download_list_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-DownloadedEpisodeSummary _row({
-  required String status,
-  String? errorMessage,
-}) => DownloadedEpisodeSummary(
-  sourceId: 'anime1',
-  subjectId: 1,
-  episodeKey: '1::anime1::第1集',
-  subjectName: '测试番剧',
-  episodeLabel: '第1集',
-  localPath: '/tmp/video.mp4',
-  status: status,
-  errorMessage: errorMessage,
-);
+DownloadedEpisodeSummary _row({required String status, String? errorMessage}) =>
+    DownloadedEpisodeSummary(
+      sourceId: 'anime1',
+      subjectId: 1,
+      episodeKey: '1::anime1::第1集',
+      subjectName: '测试番剧',
+      episodeLabel: '第1集',
+      localPath: '/tmp/video.mp4',
+      status: status,
+      errorMessage: errorMessage,
+    );
 
 Widget _wrap(Widget child) => MaterialApp(home: Scaffold(body: child));
 
@@ -60,9 +58,7 @@ void main() {
     expect(find.text('删除'), findsOneWidget);
   });
 
-  testWidgets('shows 已停滞，正在重试 for a stalled in-progress item', (
-    tester,
-  ) async {
+  testWidgets('shows 已停滞，正在重试 for a stalled in-progress item', (tester) async {
     await tester.pumpWidget(
       _wrap(
         DownloadListItem(
@@ -120,5 +116,59 @@ void main() {
 
     await tester.tap(find.text('重试'));
     expect(retried, isTrue);
+  });
+
+  testWidgets(
+    'completed row shows 播放 button and triggers onPlay from button and row tap',
+    (tester) async {
+      var playCount = 0;
+      await tester.pumpWidget(
+        _wrap(
+          DownloadListItem(
+            row: _row(status: DownloadStatus.completed.name),
+            queueItem: null,
+            onPlay: () => playCount++,
+            onCancel: () {},
+            onRetry: () {},
+            onDelete: () async {},
+          ),
+        ),
+      );
+
+      expect(find.text('播放'), findsOneWidget);
+      expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
+
+      await tester.tap(find.text('播放'));
+      expect(playCount, 1);
+
+      await tester.tap(find.text('测试番剧'));
+      expect(playCount, 2);
+    },
+  );
+
+  testWidgets('non-completed row hides 播放 button and ignores row tap', (
+    tester,
+  ) async {
+    var playCount = 0;
+    await tester.pumpWidget(
+      _wrap(
+        DownloadListItem(
+          row: _row(status: DownloadStatus.downloading.name),
+          queueItem: const DownloadQueueItem(
+            status: DownloadQueueStatus.downloading,
+            received: 20,
+            total: 100,
+          ),
+          onPlay: () => playCount++,
+          onCancel: () {},
+          onRetry: () {},
+          onDelete: () async {},
+        ),
+      ),
+    );
+
+    expect(find.text('播放'), findsNothing);
+    await tester.tap(find.text('测试番剧'));
+    expect(playCount, 0);
   });
 }

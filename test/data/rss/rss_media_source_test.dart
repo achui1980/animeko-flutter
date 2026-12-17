@@ -3,11 +3,15 @@ import 'dart:io';
 import 'package:animeko_flutter/data/rss/mikan_subject_locator.dart';
 import 'package:animeko_flutter/data/rss/mikan_subject_mapping_repository.dart';
 import 'package:animeko_flutter/data/rss/rss_media_source.dart';
+import 'package:animeko_flutter/data/rss/rss_parser.dart';
+import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/data/torrent/rqbit_engine.dart';
 import 'package:animeko_flutter/data/torrent/torrent_playback_source.dart';
+import 'package:animeko_flutter/domain/media/title_parser.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class MockDio extends Mock implements Dio {}
 
@@ -475,5 +479,168 @@ void main() {
         throwsA(isA<DioException>()),
       );
     });
+  });
+
+  group('resolution parsing and preference-aware sorting', () {
+    RssRelease makeRelease(String title) {
+      final item = RssItem(
+        title: title,
+        torrentUrl: 'https://mikanani.me/Download/$title.torrent',
+        contentLength: 100,
+      );
+      return RssRelease(item: item, parsed: parseTitle(title));
+    }
+
+    List<String> resolvedTitles(List<dynamic> playbackSources) =>
+        playbackSources
+            .cast<TorrentPlaybackSource>()
+            .map((s) => s.release.item.title)
+            .toList();
+
+    test('parseResolution maps resolution strings numerically', () {
+      expect(RssMediaSource.parseResolution('2160p'), 2160);
+      expect(RssMediaSource.parseResolution('2160P'), 2160);
+      expect(RssMediaSource.parseResolution('4k'), 2160);
+      expect(RssMediaSource.parseResolution('4K'), 2160);
+      expect(RssMediaSource.parseResolution('1440p'), 1440);
+      expect(RssMediaSource.parseResolution('1080p'), 1080);
+      expect(RssMediaSource.parseResolution('720p'), 720);
+      expect(RssMediaSource.parseResolution('480p'), 480);
+      expect(RssMediaSource.parseResolution(null), 0);
+      expect(RssMediaSource.parseResolution('unknown'), 0);
+      expect(
+        RssMediaSource.parseResolution(null, rawTitle: '[Sub] Show [01][4K]'),
+        2160,
+      );
+    });
+
+    test(
+      'sorts 2160p > 1440p > 1080p > 720p > 480p > unknown when no preferences are injected',
+      () async {
+        final episode = RssEpisode(
+          sourceId: 'mikan',
+          title: '第 1 集',
+          episodeNumber: 1,
+          releases: [
+            makeRelease('[Sub] Show - 01 [720p].mkv'),
+            makeRelease('[Sub] Show - 01.mkv'),
+            makeRelease('[Sub] Show - 01 [2160p].mkv'),
+            makeRelease('[Sub] Show - 01 [480p].mkv'),
+            makeRelease('[Sub] Show - 01 [1080p].mkv'),
+            makeRelease('[Sub] Show - 01 [1440p].mkv'),
+          ],
+        );
+
+        final resolved = await source.resolvePlayback(episode);
+        expect(resolvedTitles(resolved), [
+          '[Sub] Show - 01 [2160p].mkv',
+          '[Sub] Show - 01 [1440p].mkv',
+          '[Sub] Show - 01 [1080p].mkv',
+          '[Sub] Show - 01 [720p].mkv',
+          '[Sub] Show - 01 [480p].mkv',
+          '[Sub] Show - 01.mkv',
+        ]);
+      },
+    );
+
+    test(
+      'prioritizes preferred subgroup, subtitle language, codec, and resolution',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PlaybackPreferencesStorage(prefs);
+        await storage.setPreferredSubgroup(777, 'LoliHouse');
+        await storage.setPreferredSubtitleLang('chs');
+        await storage.setPreferredCodec('hevc');
+        await storage.setPreferredResolution('1080p');
+
+        final prefSource = RssMediaSource(
+          mikanRssSourceConfig,
+          dio,
+          engine,
+          preferencesStorage: storage,
+        );
+
+        const feedXml = '''<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <item>
+    <title>[ANi] Show - 01 [2160P][Baha][CHT][AVC].mp4</title>
+    <enclosure url="https://mikanani.me/1.torrent" length="100" type="application/x-bittorrent"/>
+  </item>
+  <item>
+    <title>[ANi] Show - 01 [1080P][CHS][x264].mp4</title>
+    <enclosure url="https://mikanani.me/2.torrent" length="100" type="application/x-bittorrent"/>
+  </item>
+  <item>
+    <title>[ANi] Show - 01 [720P][简中][HEVC].mkv</title>
+    <enclosure url="https://mikanani.me/3.torrent" length="100" type="application/x-bittorrent"/>
+  </item>
+  <item>
+    <title>[ANi] Show - 01 [1080P][简中][x265].mkv</title>
+    <enclosure url="https://mikanani.me/4.torrent" length="100" type="application/x-bittorrent"/>
+  </item>
+  <item>
+    <title>[LoliHouse] Show - 01 [720p][BIG5][AVC].mkv</title>
+    <enclosure url="https://mikanani.me/5.torrent" length="100" type="application/x-bittorrent"/>
+  </item>
+</channel></rss>''';
+
+        when(
+          () => dio.get<String>(any()),
+        ).thenAnswer((_) async => _xmlResponse(feedXml));
+
+        final candidates = await prefSource.search('Show', subjectId: 777);
+        final episodes = await prefSource.listEpisodes(candidates.single);
+        final resolved = await prefSource.resolvePlayback(episodes.single);
+
+        expect(resolvedTitles(resolved), [
+          // 1. Preferred subgroup for subject 777 wins first
+          '[LoliHouse] Show - 01 [720p][BIG5][AVC].mkv',
+          // 2. Among non-preferred subgroups: CHS + HEVC + 1080p
+          '[ANi] Show - 01 [1080P][简中][x265].mkv',
+          // 3. CHS + HEVC + 720p
+          '[ANi] Show - 01 [720P][简中][HEVC].mkv',
+          // 4. CHS + AVC(x264) + 1080p
+          '[ANi] Show - 01 [1080P][CHS][x264].mp4',
+          // 5. CHT + AVC + 2160p
+          '[ANi] Show - 01 [2160P][Baha][CHT][AVC].mp4',
+        ]);
+      },
+    );
+
+    test(
+      'preferredResolution auto sorts purely by descending numeric resolution',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PlaybackPreferencesStorage(prefs);
+        await storage.setPreferredResolution('auto');
+
+        final prefSource = RssMediaSource(
+          mikanRssSourceConfig,
+          dio,
+          engine,
+          preferencesStorage: storage,
+        );
+
+        final episode = RssEpisode(
+          sourceId: 'mikan',
+          title: '第 1 集',
+          episodeNumber: 1,
+          releases: [
+            makeRelease('[Sub] Show - 01 [720p].mkv'),
+            makeRelease('[Sub] Show - 01 [1080p].mkv'),
+            makeRelease('[Sub] Show - 01 [4K].mkv'),
+          ],
+        );
+
+        final resolved = await prefSource.resolvePlayback(episode);
+        expect(resolvedTitles(resolved), [
+          '[Sub] Show - 01 [4K].mkv',
+          '[Sub] Show - 01 [1080p].mkv',
+          '[Sub] Show - 01 [720p].mkv',
+        ]);
+      },
+    );
   });
 }

@@ -55,7 +55,7 @@ final class EpisodePlayControllerProvider
 }
 
 String _$episodePlayControllerHash() =>
-    r'45db4c82eda75ff18d75633a59087e856396fa03';
+    r'e3c67d1357af9583e75f26d13194647235cfd82e';
 
 final class EpisodePlayControllerFamily extends $Family
     with

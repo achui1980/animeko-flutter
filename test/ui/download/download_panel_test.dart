@@ -2,6 +2,7 @@ import 'package:animeko_flutter/data/download/downloaded_episode_repository.dart
 import 'package:animeko_flutter/data/download/downloaded_episodes_provider.dart';
 import 'package:animeko_flutter/data/local_database.dart';
 import 'package:animeko_flutter/domain/download/download_queue_controller.dart';
+import 'package:animeko_flutter/domain/download/local_file_playback_source.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/ui/download/download_panel.dart';
@@ -9,6 +10,7 @@ import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 
 class _FakeEpisode implements MediaEpisode {
   const _FakeEpisode(this.sourceId, this.title);
@@ -105,7 +107,9 @@ void main() {
             subjectId: subjectId ?? 1,
             subjectName: '测试番剧',
           ).overrideWith(() => _StubEpisodesController(episodes)),
-          downloadQueueControllerProvider.overrideWith(_FakeQueueController.new),
+          downloadQueueControllerProvider.overrideWith(
+            _FakeQueueController.new,
+          ),
         ],
         child: MaterialApp(
           home: Scaffold(
@@ -176,21 +180,86 @@ void main() {
     expect(find.text('另一部番剧'), findsNothing);
   });
 
+  testWidgets('shows a SnackBar with the error message when retry() throws', (
+    tester,
+  ) async {
+    await repository.upsert(
+      const DownloadedEpisodeWrite(
+        sourceId: 'anime1',
+        subjectId: 1,
+        episodeKey: '1::anime1::第1集',
+        subjectName: '测试番剧',
+        episodeLabel: '第1集',
+        localPath: '/tmp/a',
+        episodeDir: '/tmp/a',
+        format: 'mp4',
+        status: DownloadStatus.failed,
+        errorMessage: 'boom',
+      ),
+    );
+    final rows = await repository.getAll();
+    final summaries = rows
+        .map(
+          (row) => DownloadedEpisodeSummary(
+            sourceId: row.sourceId,
+            subjectId: row.subjectId,
+            episodeKey: row.episodeKey,
+            subjectName: row.subjectName,
+            episodeLabel: row.episodeLabel,
+            localPath: row.localPath,
+            status: row.status,
+            errorMessage: row.errorMessage,
+          ),
+        )
+        .toList();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          downloadedEpisodeRepositoryProvider.overrideWithValue(repository),
+          downloadedEpisodesProvider.overrideWith(
+            (ref) => Stream.value(summaries),
+          ),
+          subjectEpisodesControllerProvider(
+            subjectId: 1,
+            subjectName: '测试番剧',
+          ).overrideWith(() => _StubEpisodesController(const [])),
+          downloadQueueControllerProvider.overrideWith(
+            _ThrowingRetryQueueController.new,
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: DownloadPanel(subjectId: 1, subjectName: '测试番剧'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('下载中 · 已下载(1)'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bad state: 源的剧集列表已变化，请在详情页重新选择这一集'), findsOneWidget);
+  });
+
   testWidgets(
-    'shows a SnackBar with the error message when retry() throws',
+    'tapping 播放 on a completed download inside a bottom sheet closes the '
+    'sheet and pushes the player route with LocalDownloadedEpisode',
     (tester) async {
       await repository.upsert(
         const DownloadedEpisodeWrite(
           sourceId: 'anime1',
-          subjectId: 1,
-          episodeKey: '1::anime1::第1集',
+          subjectId: 42,
+          episodeKey: '42::anime1::第1集',
           subjectName: '测试番剧',
           episodeLabel: '第1集',
-          localPath: '/tmp/a',
-          episodeDir: '/tmp/a',
+          localPath: '/offline/42_ep1.mp4',
+          episodeDir: '/offline',
           format: 'mp4',
-          status: DownloadStatus.failed,
-          errorMessage: 'boom',
+          status: DownloadStatus.completed,
         ),
       );
       final rows = await repository.getAll();
@@ -209,6 +278,44 @@ void main() {
           )
           .toList();
 
+      MergedEpisode? pushedEpisode;
+      String? pushedSubjectId;
+      String? pushedSubjectName;
+
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (context, state) => Scaffold(
+              body: Builder(
+                builder: (innerContext) => ElevatedButton(
+                  onPressed: () {
+                    showModalBottomSheet<void>(
+                      context: innerContext,
+                      builder: (_) => const SizedBox(
+                        height: 400,
+                        child: DownloadPanel(subjectId: null),
+                      ),
+                    );
+                  },
+                  child: const Text('打开面板'),
+                ),
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/subject/:subjectId/play',
+            builder: (context, state) {
+              pushedEpisode = state.extra as MergedEpisode?;
+              pushedSubjectId = state.pathParameters['subjectId'];
+              pushedSubjectName = state.uri.queryParameters['name'];
+              return const Scaffold(body: Text('播放器页面'));
+            },
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
@@ -216,29 +323,32 @@ void main() {
             downloadedEpisodesProvider.overrideWith(
               (ref) => Stream.value(summaries),
             ),
-            subjectEpisodesControllerProvider(
-              subjectId: 1,
-              subjectName: '测试番剧',
-            ).overrideWith(() => _StubEpisodesController(const [])),
             downloadQueueControllerProvider.overrideWith(
-              _ThrowingRetryQueueController.new,
+              _FakeQueueController.new,
             ),
           ],
-          child: const MaterialApp(
-            home: Scaffold(
-              body: DownloadPanel(subjectId: 1, subjectName: '测试番剧'),
-            ),
-          ),
+          child: MaterialApp.router(routerConfig: router),
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('下载中 · 已下载(1)'));
+
+      await tester.tap(find.text('打开面板'));
+      await tester.pumpAndSettle();
+      expect(find.text('下载中 · 已下载(1)'), findsOneWidget);
+
+      await tester.tap(find.text('播放'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('重试'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Bad state: 源的剧集列表已变化，请在详情页重新选择这一集'), findsOneWidget);
+      expect(find.text('播放器页面'), findsOneWidget);
+      expect(find.text('下载中 · 已下载(1)'), findsNothing);
+      expect(pushedSubjectId, '42');
+      expect(pushedSubjectName, '测试番剧');
+      expect(pushedEpisode, isNotNull);
+      expect(pushedEpisode!.sourceId, 'anime1');
+      expect(pushedEpisode!.episode, isA<LocalDownloadedEpisode>());
+      final localEp = pushedEpisode!.episode as LocalDownloadedEpisode;
+      expect(localEp.localPath, '/offline/42_ep1.mp4');
+      expect(localEp.title, '第1集');
     },
   );
 }

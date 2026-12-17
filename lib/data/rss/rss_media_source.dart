@@ -3,6 +3,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../domain/media/media_source.dart';
 import '../../domain/media/title_parser.dart';
+import '../settings/playback_preferences_storage.dart';
 import '../torrent/rqbit_engine.dart';
 import '../torrent/torrent_playback_source.dart';
 import 'mikan_subject_locator.dart';
@@ -104,6 +105,7 @@ class RssSeriesCandidate implements MediaCandidate {
     required this.sourceId,
     required this.title,
     required this.groups,
+    this.subjectId,
   });
 
   @override
@@ -111,6 +113,7 @@ class RssSeriesCandidate implements MediaCandidate {
   @override
   final String title;
   final Map<int, List<RssRelease>> groups;
+  final int? subjectId;
 }
 
 class RssEpisode implements MediaEpisode {
@@ -119,6 +122,7 @@ class RssEpisode implements MediaEpisode {
     required this.title,
     required this.episodeNumber,
     required this.releases,
+    this.subjectId,
   });
 
   @override
@@ -127,7 +131,50 @@ class RssEpisode implements MediaEpisode {
   final String title;
   final int episodeNumber;
   final List<RssRelease> releases;
+  final int? subjectId;
 }
+
+final _chsTitlePattern = RegExp(
+  r'简|简体|简中|(?<![a-zA-Z0-9])(?:chs|gb|jpsc|sc)(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+
+final _chtTitlePattern = RegExp(
+  r'繁|繁体|繁中|(?<![a-zA-Z0-9])(?:cht|big5|jptc|tc)(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+
+final _avcTitlePattern = RegExp(
+  r'(?<![a-zA-Z0-9])(?:avc|h\.?264|x264)(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+
+final _hevcTitlePattern = RegExp(
+  r'(?<![a-zA-Z0-9])(?:hevc|h\.?265|x265)(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+
+final _numericResolutionToken = RegExp(r'^(\d{3,4})p?$', caseSensitive: false);
+final _rawTitle4kPattern = RegExp(
+  r'(?<![a-zA-Z0-9])(?:2160p|4k|uhd)(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+final _rawTitle1440pPattern = RegExp(
+  r'(?<![a-zA-Z0-9])(?:1440p|2k|qhd)(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+final _rawTitle1080pPattern = RegExp(
+  r'(?<![a-zA-Z0-9])1080p(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+final _rawTitle720pPattern = RegExp(
+  r'(?<![a-zA-Z0-9])720p(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
+final _rawTitle480pPattern = RegExp(
+  r'(?<![a-zA-Z0-9])480p(?![a-zA-Z0-9])',
+  caseSensitive: false,
+);
 
 /// Generic RSS BT media source, driven by a template [RssSourceConfig].
 ///
@@ -142,6 +189,8 @@ class RssMediaSource implements MediaSource {
     this._engine, {
     MikanSubjectLocator? locator,
     MikanSubjectMappingRepository? mappingRepository,
+    PlaybackPreferencesStorage? preferencesStorage,
+    Future<PlaybackPreferencesStorage?> Function()? loadPreferences,
   }) : assert(
          (locator == null) == (mappingRepository == null),
          'locator and mappingRepository are an all-or-nothing pair: the '
@@ -150,7 +199,9 @@ class RssMediaSource implements MediaSource {
          'search with no error anywhere.',
        ),
        _locator = locator,
-       _mappings = mappingRepository;
+       _mappings = mappingRepository,
+       _preferencesStorage = preferencesStorage,
+       _loadPreferences = loadPreferences;
 
   final RssSourceConfig config;
   final Dio _dio;
@@ -161,6 +212,58 @@ class RssMediaSource implements MediaSource {
   /// keyword-search path.
   final MikanSubjectLocator? _locator;
   final MikanSubjectMappingRepository? _mappings;
+  final PlaybackPreferencesStorage? _preferencesStorage;
+  final Future<PlaybackPreferencesStorage?> Function()? _loadPreferences;
+
+  /// Parses a resolution label (such as `'2160p'`, `'4k'`, `'1440p'`,
+  /// `'1080p'`, `'720p'`, `'480p'`) into a comparable vertical pixel count,
+  /// returning `0` when unknown.
+  static int parseResolution(String? resolution, {String? rawTitle}) {
+    final fromToken = _parseResolutionToken(resolution);
+    if (fromToken > 0) return fromToken;
+    if (rawTitle != null && rawTitle.isNotEmpty) {
+      if (_rawTitle4kPattern.hasMatch(rawTitle)) return 2160;
+      if (_rawTitle1440pPattern.hasMatch(rawTitle)) return 1440;
+      if (_rawTitle1080pPattern.hasMatch(rawTitle)) return 1080;
+      if (_rawTitle720pPattern.hasMatch(rawTitle)) return 720;
+      if (_rawTitle480pPattern.hasMatch(rawTitle)) return 480;
+    }
+    return 0;
+  }
+
+  static int _parseResolutionToken(String? resolution) {
+    if (resolution == null) return 0;
+    final normalized = resolution.trim().toLowerCase();
+    if (normalized.isEmpty) return 0;
+    switch (normalized) {
+      case '2160p':
+      case '2160':
+      case '4k':
+      case 'uhd':
+        return 2160;
+      case '1440p':
+      case '1440':
+      case '2k':
+      case 'qhd':
+        return 1440;
+      case '1080p':
+      case '1080':
+      case 'fhd':
+        return 1080;
+      case '720p':
+      case '720':
+      case 'hd':
+        return 720;
+      case '480p':
+      case '480':
+        return 480;
+    }
+    final match = _numericResolutionToken.firstMatch(normalized);
+    if (match != null) {
+      return int.tryParse(match.group(1)!) ?? 0;
+    }
+    return 0;
+  }
 
   @override
   String get id => config.name;
@@ -189,7 +292,12 @@ class RssMediaSource implements MediaSource {
     final groups = groupByEpisode(items);
 
     return [
-      RssSeriesCandidate(sourceId: config.name, title: title, groups: groups),
+      RssSeriesCandidate(
+        sourceId: config.name,
+        title: title,
+        groups: groups,
+        subjectId: subjectId,
+      ),
     ];
   }
 
@@ -293,6 +401,7 @@ class RssMediaSource implements MediaSource {
           title: '第 $episodeNumber 集',
           episodeNumber: episodeNumber,
           releases: rssCandidate.groups[episodeNumber]!,
+          subjectId: rssCandidate.subjectId,
         ),
     ];
   }
@@ -302,10 +411,53 @@ class RssMediaSource implements MediaSource {
     MediaEpisode episode,
   ) async {
     final rssEpisode = episode as RssEpisode;
+    final prefs = _preferencesStorage ?? await _tryLoadPreferences();
+    final subjectId = rssEpisode.subjectId;
+    final preferredSubgroup = subjectId != null
+        ? prefs?.getPreferredSubgroup(subjectId)
+        : null;
+    final preferredLang = prefs?.preferredSubtitleLang ?? 'any';
+    final preferredCodec = prefs?.preferredCodec ?? 'any';
+    final preferredResolution = prefs?.preferredResolution ?? 'auto';
+    final targetRes = preferredResolution == 'auto'
+        ? 0
+        : parseResolution(preferredResolution);
+
     final sortedReleases = [...rssEpisode.releases]
       ..sort((a, b) {
-        final resA = a.parsed.resolution ?? '';
-        final resB = b.parsed.resolution ?? '';
+        final subgroupDiff = _subgroupScore(
+          b,
+          preferredSubgroup,
+        ).compareTo(_subgroupScore(a, preferredSubgroup));
+        if (subgroupDiff != 0) return subgroupDiff;
+
+        final langDiff = _subtitleScore(
+          b,
+          preferredLang,
+        ).compareTo(_subtitleScore(a, preferredLang));
+        if (langDiff != 0) return langDiff;
+
+        final codecDiff = _codecScore(
+          b,
+          preferredCodec,
+        ).compareTo(_codecScore(a, preferredCodec));
+        if (codecDiff != 0) return codecDiff;
+
+        final resA = parseResolution(
+          a.parsed.resolution,
+          rawTitle: a.item.title,
+        );
+        final resB = parseResolution(
+          b.parsed.resolution,
+          rawTitle: b.item.title,
+        );
+
+        if (targetRes > 0) {
+          final matchA = resA == targetRes ? 1 : 0;
+          final matchB = resB == targetRes ? 1 : 0;
+          if (matchA != matchB) return matchB.compareTo(matchA);
+        }
+
         return resB.compareTo(resA);
       });
 
@@ -318,6 +470,61 @@ class RssMediaSource implements MediaSource {
         // silently bypass the user's proxy and could hang forever.
         TorrentPlaybackSource(release: release, engine: _engine, dio: _dio),
     ];
+  }
+
+  Future<PlaybackPreferencesStorage?> _tryLoadPreferences() async {
+    final loader = _loadPreferences;
+    if (loader == null) return null;
+    try {
+      return await loader();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static int _subgroupScore(RssRelease release, String? preferredSubgroup) {
+    if (preferredSubgroup == null) return 0;
+    final target = preferredSubgroup.trim().toLowerCase();
+    if (target.isEmpty) return 0;
+    final alliance = release.parsed.alliance.trim().toLowerCase();
+    if (alliance == target) return 1;
+    final titleLower = release.item.title.toLowerCase();
+    if (titleLower.contains('[$target]') || titleLower.contains('【$target】')) {
+      return 1;
+    }
+    return 0;
+  }
+
+  static int _subtitleScore(RssRelease release, String preferredLang) {
+    if (preferredLang != 'chs' && preferredLang != 'cht') return 0;
+    final hasChs =
+        release.parsed.subtitleLanguages.contains('简体') ||
+        _chsTitlePattern.hasMatch(release.item.title);
+    final hasCht =
+        release.parsed.subtitleLanguages.contains('繁体') ||
+        _chtTitlePattern.hasMatch(release.item.title);
+    if (preferredLang == 'chs') {
+      if (hasChs) return 2;
+      if (hasCht) return 0;
+      return 1;
+    }
+    if (hasCht) return 2;
+    if (hasChs) return 0;
+    return 1;
+  }
+
+  static int _codecScore(RssRelease release, String preferredCodec) {
+    if (preferredCodec != 'avc' && preferredCodec != 'hevc') return 0;
+    final hasAvc = _avcTitlePattern.hasMatch(release.item.title);
+    final hasHevc = _hevcTitlePattern.hasMatch(release.item.title);
+    if (preferredCodec == 'avc') {
+      if (hasAvc) return 2;
+      if (hasHevc) return 0;
+      return 1;
+    }
+    if (hasHevc) return 2;
+    if (hasAvc) return 0;
+    return 1;
   }
 }
 
@@ -356,4 +563,14 @@ Dio mikanRssDio(Ref ref) {
 MikanSubjectLocator mikanSubjectLocator(Ref ref) => MikanSubjectLocator(
   ref.watch(mikanRssDioProvider),
   searchUrlTemplate: _mikanSubjectSearchUrl,
+);
+
+@riverpod
+RssMediaSource mikanRssMediaSource(Ref ref) => RssMediaSource(
+  mikanRssSourceConfig,
+  ref.watch(mikanRssDioProvider),
+  ref.watch(rqbitEngineProvider),
+  locator: ref.watch(mikanSubjectLocatorProvider),
+  mappingRepository: ref.watch(mikanSubjectMappingRepositoryProvider),
+  loadPreferences: () => ref.read(playbackPreferencesStorageProvider.future),
 );
