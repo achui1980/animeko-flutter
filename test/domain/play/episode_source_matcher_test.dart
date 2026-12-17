@@ -1,4 +1,5 @@
 import 'package:animeko_flutter/data/rss/rss_media_source.dart';
+import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/episode_source_matcher.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
@@ -223,6 +224,210 @@ void main() {
 
       expect(index.matchesAt(0), isEmpty);
       expect(index.matchesAt(99), isEmpty);
+    });
+  });
+
+  group('parseMainEpisodeNumber', () {
+    test('extracts integer episode numbers across scraper formats', () {
+      expect(parseMainEpisodeNumber('第05集'), 5);
+      expect(parseMainEpisodeNumber('05'), 5);
+      expect(parseMainEpisodeNumber('第5话'), 5);
+      expect(parseMainEpisodeNumber('第 12 話'), 12);
+      expect(parseMainEpisodeNumber('EP05'), 5);
+      expect(parseMainEpisodeNumber('ep.5'), 5);
+      expect(parseMainEpisodeNumber('S01E08'), 8);
+      expect(parseMainEpisodeNumber('葬送的芙莉蓮 [05]'), 5);
+      expect(parseMainEpisodeNumber('05集'), 5);
+      expect(parseMainEpisodeNumber('09v2'), 9);
+      expect(parseMainEpisodeNumber('第0集'), 0);
+    });
+
+    test('ignores specials, OVAs, PVs, recaps, decimals, and pure text', () {
+      expect(parseMainEpisodeNumber('SP'), isNull);
+      expect(parseMainEpisodeNumber('SP01'), isNull);
+      expect(parseMainEpisodeNumber('OVA'), isNull);
+      expect(parseMainEpisodeNumber('OVA1'), isNull);
+      expect(parseMainEpisodeNumber('OAD'), isNull);
+      expect(parseMainEpisodeNumber('PV'), isNull);
+      expect(parseMainEpisodeNumber('PV2'), isNull);
+      expect(parseMainEpisodeNumber('总集篇'), isNull);
+      expect(parseMainEpisodeNumber('第6集 总集篇'), isNull);
+      expect(parseMainEpisodeNumber('第6.5集'), isNull);
+      expect(parseMainEpisodeNumber('06.5'), isNull);
+      expect(parseMainEpisodeNumber('特别篇'), isNull);
+      expect(parseMainEpisodeNumber('剧场版 咒术回战 0'), isNull);
+      expect(parseMainEpisodeNumber('Episode A'), isNull);
+      expect(parseMainEpisodeNumber('旅途的开始'), isNull);
+    });
+  });
+
+  group('smart episode alignment & sourceOffsets', () {
+    SubjectEpisode mainEp(int n, {String? ep, num? sort}) => SubjectEpisode(
+      episodeId: 100 + n,
+      sort: sort ?? n,
+      ep: ep ?? '$n',
+      type: 'MAIN',
+      name: 'EP $n',
+      nameCn: '第$n集',
+      airdate: '2026-01-01',
+    );
+
+    const specialEp = SubjectEpisode(
+      episodeId: 99,
+      sort: 0,
+      ep: null,
+      type: 'SPECIAL',
+      name: 'SP',
+      nameCn: '特别篇',
+      airdate: '2026-01-01',
+    );
+
+    test(
+      'ignores SP/PV/总集篇 on online scraper and matches MAIN episode by number',
+      () {
+        final merged = [
+          const MergedEpisode(episode: _FakeEpisode('a', 'PV1'), sourceId: 'a'),
+          const MergedEpisode(episode: _FakeEpisode('a', 'SP'), sourceId: 'a'),
+          const MergedEpisode(
+            episode: _FakeEpisode('a', '第01集'),
+            sourceId: 'a',
+          ),
+          const MergedEpisode(episode: _FakeEpisode('a', '总集篇'), sourceId: 'a'),
+          const MergedEpisode(
+            episode: _FakeEpisode('a', '第02集'),
+            sourceId: 'a',
+          ),
+        ];
+
+        final index = EpisodeSourceIndex.from(merged);
+        expect(index.matchesAt(0, episode: mainEp(1)).single.title, '第01集');
+        expect(index.matchesAt(1, episode: mainEp(2)).single.title, '第02集');
+        // Episode 3 not yet published on source 'a' -> no false positional hit.
+        expect(index.matchesAt(2, episode: mainEp(3)), isEmpty);
+      },
+    );
+
+    test(
+      'aligns MAIN episode even when Bangumi grid has leading SPECIAL shifting ordinalIndex',
+      () {
+        final merged = [
+          const MergedEpisode(episode: _FakeEpisode('a', '01'), sourceId: 'a'),
+          const MergedEpisode(episode: _FakeEpisode('a', '02'), sourceId: 'a'),
+        ];
+
+        // ordinalIndex is 1 because index 0 in the Bangumi grid was a SPECIAL,
+        // while mainEp(1) is still episode 1.
+        final matches = matchEpisodeSources(
+          ordinalIndex: 1,
+          episode: mainEp(1),
+          allMerged: merged,
+        );
+        expect(matches.single.title, '01');
+      },
+    );
+
+    test('applies positive and negative sourceOffsets to numbered scrapers', () {
+      // Source 'a' numbered SP as 第01集, shifting main episodes by +1.
+      // Source 'b' restarted season 2 at EP01 while Bangumi uses ep=13 (-12).
+      final merged = [
+        const MergedEpisode(episode: _FakeEpisode('a', '第01集'), sourceId: 'a'),
+        const MergedEpisode(episode: _FakeEpisode('a', '第02集'), sourceId: 'a'),
+        const MergedEpisode(episode: _FakeEpisode('b', 'EP01'), sourceId: 'b'),
+        const MergedEpisode(episode: _FakeEpisode('b', 'EP02'), sourceId: 'b'),
+      ];
+
+      final index = EpisodeSourceIndex.from(
+        merged,
+        sourceOffsets: const {'a': 1, 'b': -12},
+      );
+
+      // For ep=1 on source 'a' (+1 -> 第02集); on source 'b' (1 - 12 = -11 -> none).
+      expect(index.matchesAt(0, episode: mainEp(1)).map((m) => m.title), [
+        '第02集',
+      ]);
+
+      // For ep=13 on source 'b' (13 - 12 = 1 -> EP01).
+      expect(index.matchesAt(0, episode: mainEp(13)).map((m) => m.title), [
+        'EP01',
+      ]);
+    });
+
+    test(
+      'falls back to ordinalIndex + offset for pure-text titles or SPECIAL episodes and skips out-of-bounds',
+      () {
+        final merged = [
+          const MergedEpisode(
+            episode: _FakeEpisode('a', '序章 旅途的起点'),
+            sourceId: 'a',
+          ),
+          const MergedEpisode(
+            episode: _FakeEpisode('a', '第一幕 邂逅'),
+            sourceId: 'a',
+          ),
+        ];
+
+        final plusOne = EpisodeSourceIndex.from(
+          merged,
+          sourceOffsets: const {'a': 1},
+        );
+        expect(plusOne.matchesAt(0, episode: mainEp(1)).single.title, '第一幕 邂逅');
+        expect(plusOne.matchesAt(1, episode: mainEp(2)), isEmpty);
+
+        final minusOne = EpisodeSourceIndex.from(
+          merged,
+          sourceOffsets: const {'a': -1},
+        );
+        // Negative index (0 + -1 = -1) is safely skipped without RangeError.
+        expect(minusOne.matchesAt(0, episode: specialEp), isEmpty);
+        expect(
+          minusOne.matchesAt(1, episode: specialEp).single.title,
+          '序章 旅途的起点',
+        );
+      },
+    );
+
+    test('applies sourceOffsets to RSS (Mikan) episodeNumber lookup', () {
+      final merged = [
+        MergedEpisode(
+          episode: RssEpisode(
+            sourceId: 'mikan',
+            title: '第 1 集',
+            episodeNumber: 1,
+            releases: const [],
+          ),
+          sourceId: 'mikan',
+        ),
+        MergedEpisode(
+          episode: RssEpisode(
+            sourceId: 'mikan',
+            title: '第 2 集',
+            episodeNumber: 2,
+            releases: const [],
+          ),
+          sourceId: 'mikan',
+        ),
+      ];
+
+      final plusOne = EpisodeSourceIndex.from(
+        merged,
+        sourceOffsets: const {'mikan': 1},
+      );
+      expect(
+        (plusOne.matchesAt(0, episode: mainEp(1)).single.episode as RssEpisode)
+            .episodeNumber,
+        2,
+      );
+
+      final minusTwelve = EpisodeSourceIndex.from(
+        merged,
+        sourceOffsets: const {'mikan': -12},
+      );
+      expect(
+        (minusTwelve.matchesAt(0, episode: mainEp(13)).single.episode
+                as RssEpisode)
+            .episodeNumber,
+        1,
+      );
     });
   });
 }
