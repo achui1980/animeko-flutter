@@ -19,6 +19,7 @@ class EpisodeSourceGrid extends StatefulWidget {
     required this.sources,
     required this.onEpisodeSelected,
     this.currentEpisode,
+    this.initialSourceId,
   });
 
   final List<MergedEpisode> episodes;
@@ -29,12 +30,25 @@ class EpisodeSourceGrid extends StatefulWidget {
   /// (by sourceId + title) renders filled instead of outlined.
   final MergedEpisode? currentEpisode;
 
+  /// Source selected on mount; absent or unknown sources show all episodes.
+  /// Manual chip selections remain local until this grid is unmounted.
+  final String? initialSourceId;
+
   @override
   State<EpisodeSourceGrid> createState() => _EpisodeSourceGridState();
 }
 
 class _EpisodeSourceGridState extends State<EpisodeSourceGrid> {
   String? _selectedSourceId;
+
+  @override
+  void initState() {
+    super.initState();
+    final initialSourceId = widget.initialSourceId;
+    if (widget.episodes.any((episode) => episode.sourceId == initialSourceId)) {
+      _selectedSourceId = initialSourceId;
+    }
+  }
 
   List<String> get _sourceIds {
     final seen = <String>{};

@@ -784,9 +784,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// [EpisodeSourceGrid] -- fully unmounts instead of merely shrinking.
   /// This is intentional: [EpisodeSourceGrid] keeps its own filter-chip
   /// selection as internal state, and unmounting is what makes that
-  /// state reset fresh every time the drawer reopens, rather than
-  /// carrying over whatever filter was selected the last time it was
-  /// open.
+  /// state reset to the currently playing source every time the drawer
+  /// reopens, rather than carrying over the last browsing filter.
   ///
   /// `onEpisodeSelected` arms [_hasAdvancedToNextEpisode] (`true`) the
   /// same way [_maybePlayNextEpisode] arms it before its own
@@ -830,6 +829,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           episodes: episodes,
                           sources: sources,
                           currentEpisode: _currentEpisode,
+                          initialSourceId: _currentEpisode.sourceId,
                           onEpisodeSelected: (episode) {
                             setState(() {
                               _currentEpisode = episode;

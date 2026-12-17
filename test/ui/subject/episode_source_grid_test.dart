@@ -62,6 +62,94 @@ void main() {
   });
 
   group('EpisodeSourceGrid', () {
+    testWidgets('defaults to the initial source but allows browsing all', (
+      tester,
+    ) async {
+      MergedEpisode? selected;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EpisodeSourceGrid(
+              episodes: [episode1, episode2],
+              sources: sources,
+              initialSourceId: 'xifan',
+              onEpisodeSelected: (episode) => selected = episode,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('第1集'), findsOneWidget);
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '稀饭动漫'))
+            .selected,
+        isTrue,
+      );
+      await tester.tap(find.text('第1集'));
+      expect(selected, same(episode2));
+
+      await tester.tap(find.widgetWithText(ChoiceChip, '全部'));
+      await tester.pump();
+      expect(find.text('第1集'), findsNWidgets(2));
+
+      await tester.tap(find.widgetWithText(ChoiceChip, 'anime1.me'));
+      await tester.pump();
+      await tester.tap(find.text('第1集'));
+      expect(selected, same(episode1));
+
+      await tester.tap(find.widgetWithText(ChoiceChip, '稀饭动漫'));
+      await tester.pump();
+
+      // The player unmounts the grid on close and supplies the newly playing
+      // source on the next open, rather than retaining the browsing filter.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EpisodeSourceGrid(
+              episodes: [episode1, episode2],
+              sources: sources,
+              initialSourceId: 'anime1',
+              onEpisodeSelected: (_) {},
+            ),
+          ),
+        ),
+      );
+      expect(find.text('第1集'), findsOneWidget);
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'anime1.me'))
+            .selected,
+        isTrue,
+      );
+    });
+
+    testWidgets('missing initial source falls back to all episodes', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: EpisodeSourceGrid(
+              episodes: [episode1, episode2],
+              sources: sources,
+              initialSourceId: 'missing',
+              onEpisodeSelected: (_) {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('第1集'), findsNWidgets(2));
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '全部'))
+            .selected,
+        isTrue,
+      );
+    });
+
     testWidgets('shows an "全部" chip plus one chip per distinct source', (
       tester,
     ) async {
