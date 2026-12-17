@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  analyze-and-test:
+    name: Analyze & Test (macOS)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Flutter 3.41.6
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.6'
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run codegen (Riverpod / Drift / JSON)
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Check formatting on changed Dart files
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="origin/${{ github.base_ref }}"
+          else
+            BASE_SHA="HEAD~1"
+          fi
+          CHANGED_DART_FILES=$(git diff --name-only --diff-filter=ACMRTUXB "${BASE_SHA}...HEAD" -- lib test | grep '\.dart$' | grep -v '\.g\.dart$' || true)
+          if [ -n "${CHANGED_DART_FILES}" ]; then
+            echo "Checking formatting on:"
+            echo "${CHANGED_DART_FILES}"
+            echo "${CHANGED_DART_FILES}" | xargs dart format --output=none --set-exit-if-changed
+          else
+            echo "No non-generated Dart files changed; skipping format diff."
+          fi
+
+      - name: Validate shell packaging scripts
+        run: |
+          bash -n scripts/build_macos.sh
+          bash -n tools/build_dmg.sh
+
+      - name: Static analysis (lib strict zero-info)
+        run: flutter analyze lib
+
+      - name: Static analysis (full workspace)
+        run: flutter analyze --no-fatal-infos
+
+      - name: Run unit & widget tests
+        run: flutter test
