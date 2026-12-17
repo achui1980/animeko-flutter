@@ -18,6 +18,8 @@ class SearchApi {
     required String keywords,
     List<String>? tags,
     SearchSortBy? sortBy,
+    int offset = 0,
+    int limit = 20,
   }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/v2/subjects/search',
@@ -25,6 +27,8 @@ class SearchApi {
         'q': keywords,
         if (tags != null && tags.isNotEmpty) 'tags': tags.join(','),
         if (sortBy != null) 'sortBy': sortBy.wireValue,
+        'offset': offset,
+        'limit': limit,
       },
     );
     return SearchResponse.fromJson(response.data!);

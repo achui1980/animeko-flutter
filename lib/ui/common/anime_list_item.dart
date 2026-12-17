@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'anime_cover_card.dart';
+import 'cached_anime_image.dart';
 
 /// A horizontal anime list item card: fixed 148dp height, cover on the
 /// left (cropped to the same 849:1200 ratio as [AnimeCoverCard]), title +
@@ -44,13 +45,10 @@ class AnimeListItem extends StatelessWidget {
               borderRadius: BorderRadius.circular(8),
               child: AspectRatio(
                 aspectRatio: AnimeCoverCard.coverAspectRatio,
-                child: Image.network(
-                  imageUrl,
+                child: CachedAnimeImage(
+                  imageUrl: imageUrl,
+                  width: (height - 16) * AnimeCoverCard.coverAspectRatio,
                   fit: BoxFit.cover,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    color: colorScheme.surfaceContainerHighest,
-                    child: const Icon(Icons.image_not_supported_outlined),
-                  ),
                 ),
               ),
             ),

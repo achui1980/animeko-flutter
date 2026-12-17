@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../domain/subject_card.dart';
+import '../common/cached_anime_image.dart';
 
 /// Whether the current platform should show desktop-style left/right
 /// arrow buttons on the carousel, matching the reference Animeko app's
@@ -144,8 +145,9 @@ class _TrendingCarouselState extends State<TrendingCarousel> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          Image.network(
-            card.imageUrl ?? '',
+          CachedAnimeImage(
+            imageUrl: card.imageUrl ?? '',
+            maxCacheWidth: 960,
             fit: BoxFit.cover,
             errorBuilder: (context, error, stackTrace) => Container(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,

@@ -9,6 +9,54 @@ part of 'schedule_subject_score.dart';
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
 
+@ProviderFor(scheduleScoreCache)
+final scheduleScoreCacheProvider = ScheduleScoreCacheProvider._();
+
+final class ScheduleScoreCacheProvider
+    extends
+        $FunctionalProvider<
+          ScheduleScoreCache,
+          ScheduleScoreCache,
+          ScheduleScoreCache
+        >
+    with $Provider<ScheduleScoreCache> {
+  ScheduleScoreCacheProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'scheduleScoreCacheProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$scheduleScoreCacheHash();
+
+  @$internal
+  @override
+  $ProviderElement<ScheduleScoreCache> $createElement(
+    $ProviderPointer pointer,
+  ) => $ProviderElement(pointer);
+
+  @override
+  ScheduleScoreCache create(Ref ref) {
+    return scheduleScoreCache(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(ScheduleScoreCache value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<ScheduleScoreCache>(value),
+    );
+  }
+}
+
+String _$scheduleScoreCacheHash() =>
+    r'ba1eef019e23bcbde782241c6b7f956651e389d3';
+
 @ProviderFor(scheduleSubjectScore)
 final scheduleSubjectScoreProvider = ScheduleSubjectScoreFamily._();
 
@@ -59,7 +107,7 @@ final class ScheduleSubjectScoreProvider
 }
 
 String _$scheduleSubjectScoreHash() =>
-    r'53d1ffec72853233ee274e4de5c58a7924ef8b38';
+    r'1f15a64d9f6c71e1eb2ab9d37583e9e926f85fa8';
 
 final class ScheduleSubjectScoreFamily extends $Family
     with $FunctionalFamilyOverride<FutureOr<String?>, int> {

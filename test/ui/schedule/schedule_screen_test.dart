@@ -1,7 +1,12 @@
 import 'dart:async';
 
+import 'package:animeko_flutter/data/subject/collection_type.dart';
+import 'package:animeko_flutter/data/subject/subject_models.dart';
+import 'package:animeko_flutter/domain/auth/auth_controller.dart';
+import 'package:animeko_flutter/domain/auth/auth_state.dart';
 import 'package:animeko_flutter/domain/schedule/schedule_controller.dart';
 import 'package:animeko_flutter/domain/schedule/schedule_subject_score.dart';
+import 'package:animeko_flutter/domain/subject/my_collections_controller.dart';
 import 'package:animeko_flutter/domain/subject_card.dart';
 import 'package:animeko_flutter/ui/common/anime_cover_card.dart';
 import 'package:animeko_flutter/ui/common/tag_chip.dart';
@@ -18,6 +23,30 @@ class _FakeScheduleController extends ScheduleController {
 
   @override
   Future<List<ScheduleDay>> build() async => _days;
+}
+
+class _FailingScheduleController extends ScheduleController {
+  @override
+  Future<List<ScheduleDay>> build() => Future.error(Exception('boom'));
+}
+
+class _FakeAuthController extends AuthController {
+  _FakeAuthController(this._initial);
+
+  final AuthState _initial;
+
+  @override
+  AuthState build() => _initial;
+}
+
+class _FakeDoingCollectionsController extends MyCollectionsController {
+  _FakeDoingCollectionsController(this._page);
+
+  final MyCollectionsPage _page;
+
+  @override
+  Future<MyCollectionsPage> build({required CollectionType? type}) async =>
+      _page;
 }
 
 Widget _wrap(
@@ -115,9 +144,9 @@ void main() {
               ],
             ),
           ],
-          scoreProviderOverride: scheduleSubjectScoreProvider(1).overrideWith(
-            (ref) async => '7.8',
-          ),
+          scoreProviderOverride: scheduleSubjectScoreProvider(
+            1,
+          ).overrideWith((ref) async => '7.8'),
         ),
       );
       await tester.pumpAndSettle();
@@ -151,8 +180,8 @@ void main() {
           ref,
           subjectId,
         ) {
-            throw StateError('A null-ID subject must not read its score');
-          }),
+          throw StateError('A null-ID subject must not read its score');
+        }),
       ),
     );
     await tester.pumpAndSettle();
@@ -176,11 +205,11 @@ void main() {
         scoreProviderOverride: scheduleSubjectScoreProvider(1).overrideWith((
           ref,
         ) {
-            requestCount++;
-            return requestCount == 1
-                ? Future.value('7.8')
-                : refreshedScore.future;
-          }),
+          requestCount++;
+          return requestCount == 1
+              ? Future.value('7.8')
+              : refreshedScore.future;
+        }),
       ),
     );
     await tester.pumpAndSettle();
@@ -212,11 +241,11 @@ void main() {
         scoreProviderOverride: scheduleSubjectScoreProvider(1).overrideWith((
           ref,
         ) {
-            requestCount++;
-            return requestCount == 1
-                ? Future.value('7.8')
-                : Future<String?>.error(StateError('score unavailable'));
-          }),
+          requestCount++;
+          return requestCount == 1
+              ? Future.value('7.8')
+              : Future<String?>.error(StateError('score unavailable'));
+        }),
       ),
     );
     await tester.pumpAndSettle();
@@ -295,4 +324,171 @@ void main() {
 
     expect(find.text('追番日历'), findsOneWidget);
   });
+
+  testWidgets('shows localized Chinese error message when schedule fails', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleControllerProvider.overrideWith(
+            _FailingScheduleController.new,
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('加载新番时间表失败：'), findsOneWidget);
+  });
+
+  testWidgets(
+    'positions on today by default, shows 回到今天 after switching weekday, and jumps back to today',
+    (tester) async {
+      final now = DateTime.now();
+      final days = [
+        for (var i = -1; i <= 5; i++)
+          ScheduleDay(
+            date: todayDateString(now.add(Duration(days: i))),
+            subjects: [SubjectCard(id: i + 10, name: 'Anime day $i')],
+          ),
+      ];
+      final todayStr = todayDateString(now);
+      final targetDate = todayDateString(now.add(const Duration(days: 4)));
+      final todayLabel = formatScheduleShortWeekday(todayStr);
+      final targetLabel = formatScheduleShortWeekday(targetDate);
+
+      await tester.pumpWidget(_wrap(days));
+      await tester.pumpAndSettle();
+
+      final todayChip = tester.widget<ChoiceChip>(
+        find.widgetWithText(ChoiceChip, todayLabel),
+      );
+      expect(todayChip.selected, isTrue);
+      expect(find.text('回到今天'), findsNothing);
+
+      final outerScrollable = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      // wait: find the vertical ListView's Scrollable specifically:
+      final verticalList = tester.widget<ListView>(
+        find.byKey(const Key('schedule_day_list')),
+      );
+      expect(verticalList.controller!.offset, greaterThan(0));
+      final todayOffset = verticalList.controller!.offset;
+
+      await tester.tap(find.widgetWithText(ChoiceChip, targetLabel));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, targetLabel))
+            .selected,
+        isTrue,
+      );
+      expect(find.text('回到今天'), findsOneWidget);
+      expect(verticalList.controller!.offset, greaterThan(todayOffset));
+
+      await tester.tap(find.text('回到今天'));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, todayLabel))
+            .selected,
+        isTrue,
+      );
+      expect(find.text('回到今天'), findsNothing);
+      expect(verticalList.controller!.offset, closeTo(todayOffset, 1.0));
+      expect(outerScrollable, isNotNull);
+    },
+  );
+
+  testWidgets(
+    'prompts unauthenticated user to log in when tapping 只看在追 FilterChip',
+    (tester) async {
+      await tester.pumpWidget(
+        _wrap(const [
+          ScheduleDay(
+            date: '2026-04-01',
+            subjects: [SubjectCard(id: 1, name: 'Foo')],
+          ),
+        ]),
+      );
+      await tester.pumpAndSettle();
+
+      final chipFinder = find.widgetWithText(FilterChip, '只看在追');
+      expect(chipFinder, findsOneWidget);
+      expect(tester.widget<FilterChip>(chipFinder).selected, isFalse);
+
+      await tester.tap(chipFinder);
+      await tester.pump();
+
+      expect(tester.widget<FilterChip>(chipFinder).selected, isFalse);
+      expect(find.textContaining('请先登录'), findsOneWidget);
+      expect(find.text('Foo'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'filters schedule subjects by CollectionType.doing when authenticated user enables 只看在追',
+    (tester) async {
+      const doingPage = MyCollectionsPage(
+        items: [
+          MyCollectionSubject(
+            subjectId: 10,
+            name: 'Frieren',
+            nameCn: '在追番剧',
+            collectionType: CollectionType.doing,
+          ),
+        ],
+        hasMore: false,
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          const [
+            ScheduleDay(
+              date: '2026-04-01',
+              subjects: [
+                SubjectCard(id: 10, name: 'Frieren', nameCn: '在追番剧'),
+                SubjectCard(id: 20, name: 'Other', nameCn: '路人番剧'),
+              ],
+            ),
+          ],
+          overrides: [
+            authControllerProvider.overrideWith(
+              () => _FakeAuthController(const AuthAuthenticated('u1')),
+            ),
+            myCollectionsControllerProvider(
+              type: CollectionType.doing,
+            ).overrideWith(() => _FakeDoingCollectionsController(doingPage)),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('在追番剧'), findsOneWidget);
+      expect(find.text('路人番剧'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(FilterChip, '只看在追'));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester
+            .widget<FilterChip>(find.widgetWithText(FilterChip, '只看在追'))
+            .selected,
+        isTrue,
+      );
+      expect(find.text('在追番剧'), findsOneWidget);
+      expect(find.text('路人番剧'), findsNothing);
+
+      await tester.tap(find.widgetWithText(FilterChip, '只看在追'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('在追番剧'), findsOneWidget);
+      expect(find.text('路人番剧'), findsOneWidget);
+    },
+  );
 }

@@ -1,4 +1,5 @@
 import 'package:animeko_flutter/domain/subject_card.dart';
+import 'package:animeko_flutter/ui/common/cached_anime_image.dart';
 import 'package:animeko_flutter/ui/home/trending_carousel.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -39,6 +40,7 @@ void main() {
     await tester.pump();
 
     expect(find.byType(CarouselView), findsOneWidget);
+    expect(find.byType(CachedAnimeImage), findsWidgets);
     // CarouselView.weighted's [1, 7, 1] hero pattern only surfaces a peek
     // of each neighboring item at rest, so with exactly 3 cards only the
     // first two are visible without scrolling -- the third becomes visible

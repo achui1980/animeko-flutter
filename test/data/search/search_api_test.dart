@@ -1,9 +1,9 @@
 import 'package:animeko_flutter/data/search/search_api.dart';
 import 'package:animeko_flutter/data/search/search_sort_by.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:riverpod/riverpod.dart';
 
 class MockDio extends Mock implements Dio {}
 
@@ -44,8 +44,33 @@ void main() {
             as Map<String, dynamic>;
 
     expect(captured['q'], 'frieren');
+    expect(captured['offset'], 0);
+    expect(captured['limit'], 20);
     expect(captured.containsKey('tags'), isFalse);
     expect(captured.containsKey('sortBy'), isFalse);
+  });
+
+  test('search forwards custom offset and limit', () async {
+    when(
+      () => dio.get<Map<String, dynamic>>(
+        any(),
+        queryParameters: any(named: 'queryParameters'),
+      ),
+    ).thenAnswer((_) async => jsonResponse({'items': <dynamic>[]}));
+
+    await api.search(keywords: 'frieren', offset: 40, limit: 10);
+
+    final captured =
+        verify(
+              () => dio.get<Map<String, dynamic>>(
+                '/v2/subjects/search',
+                queryParameters: captureAny(named: 'queryParameters'),
+              ),
+            ).captured.single
+            as Map<String, dynamic>;
+
+    expect(captured['offset'], 40);
+    expect(captured['limit'], 10);
   });
 
   test('search joins tags as CSV and sends sortBy wire value', () async {
