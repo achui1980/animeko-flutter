@@ -1,20 +1,30 @@
 // lib/ui/player/player_screen.dart
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerHoverEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show KeyDownEvent, KeyEvent, LogicalKeyboardKey;
+    show KeyDownEvent, KeyEvent, KeyRepeatEvent, KeyUpEvent, LogicalKeyboardKey;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:saver_gallery/saver_gallery.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 
 import '../../app/theme/app_theme.dart';
 import '../../data/download/downloaded_episode_repository.dart';
 import '../../data/play/airplay_cast_channel.dart';
+import '../../data/play/last_played_episode_storage.dart';
 import '../../data/play/playback_position_storage.dart';
+import '../../data/play/watch_history_storage.dart';
+import '../../data/rss/rss_media_source.dart';
+import '../../data/settings/playback_preferences_storage.dart';
+import '../../data/subject/subject_episode_models.dart';
 import '../../domain/download/download_queue_controller.dart';
 import '../../domain/download/download_source_resolver.dart';
 import '../../domain/download/local_file_playback_source.dart';
@@ -24,9 +34,14 @@ import '../../domain/play/cast_controller.dart';
 import '../../domain/play/cast_eligibility.dart';
 import '../../domain/play/cast_state.dart';
 import '../../domain/play/episode_play_controller.dart';
+import '../../domain/play/episode_source_matcher.dart';
 import '../../domain/play/subject_episodes_controller.dart';
 import '../../domain/settings/playback_speed_controller.dart';
 import '../../domain/settings/proxy_settings_controller.dart';
+import '../../domain/subject/continue_watching_controller.dart';
+import '../../domain/subject/subject_episode_progress_controller.dart';
+import '../../domain/subject/subject_main_episodes_controller.dart';
+import '../../platform/wakelock_service.dart';
 import '../common/error_retry_view.dart';
 import '../download/download_badge_button.dart';
 import '../home/trending_carousel.dart' show isDesktopPlatform;
@@ -35,14 +50,27 @@ import 'cast_placeholder.dart';
 import 'line_switch_sheet.dart';
 import 'player_bottom_bar.dart';
 import 'player_top_bar.dart';
+import 'track_switch_sheet.dart';
 
 /// Playback speed presets offered in the speed-selection menu.
 const _playbackSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+/// Temporary speed applied while holding the video surface or Right Arrow.
+const _temporaryFastForwardRate = 3.0;
+
+/// Default intro skip offset when the media file carries no chapter markers.
+const _defaultSkipIntroOffset = Duration(seconds: 85);
+
+/// Minimum media duration before 85% progress triggers Bangumi auto-mark.
+const _minAutoMarkDuration = Duration(seconds: 60);
 
 /// Below this, resuming would be indistinguishable from starting over, so
 /// don't bother seeking (and don't bother persisting positions this
 /// small either -- see `_savePosition`).
 const _minResumePosition = Duration(seconds: 5);
+
+/// Cycle order for video aspect ratio fit modes.
+const _videoFitCycle = [BoxFit.contain, BoxFit.cover, BoxFit.fill];
 
 class PlayerScreen extends ConsumerStatefulWidget {
   const PlayerScreen({
@@ -50,6 +78,11 @@ class PlayerScreen extends ConsumerStatefulWidget {
     required this.episode,
     required this.subjectId,
     required this.subjectName,
+    @visibleForTesting this.debugPlayer,
+    @visibleForTesting this.debugVideoBuilder,
+    @visibleForTesting this.debugDownloadsDirectoryProvider,
+    @visibleForTesting this.debugSubtitleFilePicker,
+    @visibleForTesting this.debugFullscreenCallback,
   });
 
   final MergedEpisode episode;
@@ -61,61 +94,47 @@ class PlayerScreen extends ConsumerStatefulWidget {
   final int subjectId;
   final String subjectName;
 
+  /// Optional test-only hooks so widget tests can drive [PlayerScreen]
+  /// end-to-end without loading native libmpv or platform file dialogs.
+  final Player? debugPlayer;
+  final Widget Function(BuildContext context, BoxFit fit)? debugVideoBuilder;
+  final Future<Directory?> Function()? debugDownloadsDirectoryProvider;
+  final SubtitleFilePicker? debugSubtitleFilePicker;
+  final Future<void> Function(bool enterFullscreen)? debugFullscreenCallback;
+
   @override
   ConsumerState<PlayerScreen> createState() => _PlayerScreenState();
 }
 
 class _PlayerScreenState extends ConsumerState<PlayerScreen> {
-  final _player = Player();
-  late final _controller = VideoController(_player);
+  late final Player _player = widget.debugPlayer ?? Player();
+  late final VideoController? _controller = widget.debugVideoBuilder == null
+      ? VideoController(_player)
+      : null;
   late MergedEpisode _currentEpisode;
 
   /// Set when media_kit reports a playback error *after* a source was
-  /// already opened successfully (i.e. after `AsyncData` -- see the
-  /// design doc's "播放页 - 播放本身失败" row). Address-resolution
-  /// failures are handled by `episodePlayControllerProvider`'s own
-  /// `AsyncError` instead; this field is strictly for the second kind of
-  /// failure.
+  /// already opened successfully.
   String? _playbackError;
 
-  /// Whether the underlying media_kit `Player` is currently buffering --
-  /// i.e. has an `open()` in flight or is stalled mid-playback waiting
-  /// for more data. Distinct from `episodePlayControllerProvider`'s own
-  /// `AsyncLoading`/`AsyncData`, which only reflects whether a playback
-  /// URL has been *resolved*, not whether the player has actually opened
-  /// it and rendered a first frame. Starts `true` so the loading overlay
-  /// stays up until the very first `_player.open()` call resolves this
-  /// via `_player.stream.buffering`.
+  /// Whether the underlying media_kit `Player` is currently buffering.
   bool _isBuffering = true;
 
   List<MediaPlaybackSource>? _candidates;
   int _candidateIndex = 0;
   bool _isSwitchingCandidate = false;
+  String? _openingOrOpenedPositionKey;
 
-  /// Optimistic local mirror of the native cast `AVPlayer`'s play/pause
-  /// state, toggled on each `CastPlaceholder` tap. `CastEvent` has no
-  /// "playing changed" event type -- the native side only ever reports
-  /// `activated`/`deactivated`/`failed` -- so there is no ground truth
-  /// to read this from; `_player.state.playing` is NOT a valid
-  /// substitute, since the local player is unconditionally paused for
-  /// the entire duration of a cast session (see the
-  /// `castControllerProvider` listener in `build()`), making it
-  /// permanently `false` while casting. Reset to `true` whenever a
-  /// cast session (re)starts, since `startCast`/a takeover both begin
-  /// playback immediately on the native side.
+  /// Optimistic local mirror of the native cast `AVPlayer`'s play/pause state.
   bool _castIsPlaying = true;
+  bool _isCasting = false;
 
   StreamSubscription<bool>? _completedSubscription;
   StreamSubscription<bool>? _bufferingSubscription;
+  StreamSubscription<String>? _errorSubscription;
+  StreamSubscription<bool>? _playingSubscription;
+  StreamSubscription<Duration>? _positionSubscription;
 
-  /// Guards against the mid-playback stall (buffering with no progress)
-  /// hanging forever -- e.g. a `TorrentPlaybackSource` whose swarm has
-  /// no seeders for the needed piece. Armed whenever
-  /// `_player.stream.buffering` reports `true`, cancelled the moment it
-  /// reports `false` again (see the listener in `initState`); if it
-  /// fires, [_handleBufferTimeout] falls back to the next candidate
-  /// (or surfaces an error if none remain), mirroring how the error
-  /// listener already handles outright playback failures.
   Timer? _bufferTimeoutTimer;
   bool _hasAdvancedToNextEpisode = false;
   bool _drawerOpen = false;
@@ -124,44 +143,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Timer? _savePositionTimer;
 
-  // --- Volume/brightness swipe gesture state ---
-  // (see `_handleVerticalDragUpdate`/`_adjustVolume`/`_adjustBrightness`).
-  // Values are 0.0-1.0 fractions, matching both plugins' own scale.
-  double _volume = 1;
-  double _brightness = 1;
+  // --- Playback preferences, aspect ratio, subtitle delay, fullscreen ---
+  PlaybackPreferencesStorage? _playbackPrefs;
+  double _currentSpeed = 1.0;
+  bool _initialSpeedLoaded = false;
+  double _subDelaySeconds = 0.0;
+  BoxFit _videoFit = BoxFit.contain;
+  bool _isFullscreen = false;
+
+  // --- Volume/brightness & mute state (0.0-1.0 fraction) ---
+  double _volume = 1.0;
+  double _preMuteVolume = 1.0;
+  bool _isMuted = false;
+  double _brightness = 1.0;
   bool _showVolumeHud = false;
   bool _showBrightnessHud = false;
   double? _dragStartX;
   Timer? _hudHideTimer;
 
+  // --- Double-tap, horizontal seek preview, & 3.0x fast-forward state ---
+  Offset? _lastDoubleTapLocalPosition;
+  Duration _seekDragStartPosition = Duration.zero;
+  double _seekDragDeltaPx = 0.0;
+  Duration? _seekPreviewPosition;
+  bool _isTempFastForward = false;
+  double? _speedBeforeFastForward;
+  Timer? _rightArrowHoldTimer;
+  bool _rightArrowFastForwardActive = false;
+
   // --- Screenshot feedback ---
   bool _screenshotFlash = false;
   Timer? _screenshotFlashTimer;
 
-  /// Captured once, synchronously, while the widget is still safely
-  /// mounted. `_savePosition`/`_clearSavedPosition` need this from
-  /// `dispose()` (to do a final save/clear on the way out), and `ref` is
-  /// unsafe to touch by the time `dispose()` runs -- Riverpod asserts on
-  /// any `ref.read`/`ref.watch` call there ("Using ref when a widget is
-  /// about to or has been unmounted is unsafe"). Reading the future here
-  /// in `initState` instead avoids ever needing `ref` again for this.
+  // --- Cached episodes & deduplication for WatchHistory / Auto-mark ---
+  List<MergedEpisode>? _mergedEpisodes;
+  List<SubjectEpisode>? _bangumiEpisodes;
+  final Set<String> _autoMarkedEpisodeKeys = <String>{};
+  bool _isDisposing = false;
+
+  /// Cached dependencies captured in `initState` so `dispose()` never calls
+  /// `ref.read` after unmount begins.
   late final Future<PlaybackPositionStorage> _storageFuture;
-
-  /// Same caching rationale as [_storageFuture]: `dispose()`'s
-  /// `setButtonVisible(false)` safety net (see below) needs this, and
-  /// `ref` is unsafe to touch by the time `dispose()` runs. Caching the
-  /// resolved channel in `initState` -- rather than calling
-  /// `ref.read(airPlayCastChannelProvider)` directly from `dispose()` --
-  /// avoids the same `StateError` this pattern was already introduced
-  /// to prevent (see `AirPlayButton`'s identical `_channel` field for
-  /// the same reasoning).
+  late final Future<PlaybackPreferencesStorage> _playbackPreferencesFuture;
+  late final Future<WatchHistoryStorage> _watchHistoryStorageFuture;
+  late final Future<LastPlayedEpisodeStorage> _lastPlayedStorageFuture;
   late final AirPlayCastChannel _castChannel;
+  late final WakelockService _wakelockService;
 
-  /// Identifies `_currentEpisode` (the actually-playing episode, which
-  /// may have advanced past [PlayerScreen.episode]) for
-  /// [PlaybackPositionStorage]. Episodes have no other stable identity
-  /// than `sourceId` + `title` (see `MediaEpisode`'s doc comment);
-  /// combined with `subjectId`, this is unique enough in practice.
   String get _positionKey =>
       '${widget.subjectId}::${_currentEpisode.sourceId}::${_currentEpisode.title}';
 
@@ -170,7 +198,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     super.initState();
     _currentEpisode = widget.episode;
     _storageFuture = ref.read(playbackPositionStorageProvider.future);
+    _playbackPreferencesFuture = ref.read(
+      playbackPreferencesStorageProvider.future,
+    );
+    _watchHistoryStorageFuture = ref.read(watchHistoryStorageProvider.future);
+    _lastPlayedStorageFuture = ref.read(
+      lastPlayedEpisodeStorageProvider.future,
+    );
     _castChannel = ref.read(airPlayCastChannelProvider);
+    _wakelockService = ref.read(wakelockServiceProvider);
+    _isCasting = ref.read(castControllerProvider).status == CastStatus.casting;
+
+    unawaited(
+      _playbackPreferencesFuture.then((prefs) {
+        _playbackPrefs = prefs;
+        if (!_initialSpeedLoaded && mounted) {
+          setState(() => _currentSpeed = prefs.defaultSpeed);
+        }
+      }),
+    );
+
+    _playingSubscription = _player.stream.playing.listen((playing) {
+      if (_isDisposing || !mounted) return;
+      _syncWakelock(isPlaying: playing);
+    });
+    _positionSubscription = _player.stream.position.listen(_onPositionChanged);
     _bufferingSubscription = _player.stream.buffering.listen((buffering) {
       if (mounted) setState(() => _isBuffering = buffering);
       if (buffering) {
@@ -183,29 +235,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _bufferTimeoutTimer = null;
       }
     });
-    _player.stream.error.listen((message) {
+    _errorSubscription = _player.stream.error.listen((message) {
       if (!mounted) return;
       final candidates = _candidates;
-      // `candidates == null` means a retry/re-resolution is in flight (see
-      // `_retry()`, which clears `_candidates` before invalidating the
-      // provider) and this error belongs to a stale, already-superseded
-      // player state -- ignore it and let the incoming `AsyncLoading`/
-      // `AsyncData` from `playback.when(...)` drive the UI instead of
-      // racing with it.
       if (candidates == null) return;
       if (_candidateIndex + 1 < candidates.length) {
-        // Another line is available -- silently advance and retry
-        // without surfacing an error to the user. Does not distinguish
-        // "failed to open" from "failed mid-stream"; both are handled
-        // identically per the design spec.
         final previousCandidate = candidates[_candidateIndex];
         _candidateIndex++;
         unawaited(previousCandidate.dispose());
         _openCandidate(candidates[_candidateIndex]).catchError((Object e) {
-          // `_openCandidate` itself failed (e.g. `_player.open()` threw
-          // for the fallback candidate) -- without this, the exception
-          // would become an unobserved async error and playback would
-          // silently strand with no error UI and no way to recover.
           if (mounted) setState(() => _playbackError = e.toString());
         });
         return;
@@ -215,90 +253,65 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _completedSubscription = _player.stream.completed.listen((completed) {
       if (completed) {
         unawaited(_clearSavedPosition());
-        _maybePlayNextEpisode();
+        unawaited(_maybePlayNextEpisode());
       }
     });
-    // Periodically persist the current position so playback can resume
-    // from roughly the same spot after leaving and reopening this
-    // episode. A period, rather than saving on every position update, is
-    // enough resolution for "resume where I left off" and avoids writing
-    // to SharedPreferences several times a second.
     _savePositionTimer = Timer.periodic(
       const Duration(seconds: 5),
       (_) => unawaited(_savePosition()),
     );
-    // media_kit's native backend (libmpv/ffmpeg) makes its own network
-    // connections and does NOT pick up the app's Dio-configured proxy
-    // (see `dioProvider`/`proxy_dio_config.dart`) -- that proxy is wired
-    // only into the Dio HTTP client used for metadata API calls, never
-    // into the video player. On networks where a playback source's CDN
-    // (e.g. 稀饭动漫's `moedot.net`) is only reachable through the
-    // configured proxy, this caused every playback attempt to fail with
-    // "Failed to open ..." or "tcp: ffurl_read returned ..." even though
-    // the app-level proxy setting was already correctly configured and
-    // working for all other network calls. Fix: forward the same proxy
-    // URL to libmpv via its `http-proxy` property, which ffmpeg's HTTP
-    // protocol layer honors for all subsequent network I/O.
-    //
-    // This is now done per-candidate in `_openCandidate` (right before
-    // `_player.open`) rather than once here, because a BT candidate's
-    // URL is a loopback address (`http://127.0.0.1:<port>/...`, served
-    // locally by the rqbit sidecar) and must NEVER be routed through
-    // the configured proxy -- most HTTP proxies refuse to forward
-    // requests to loopback/private addresses at all (SSRF protection),
-    // so doing so turns a perfectly healthy local stream into another
-    // "Failed to open ..." error. Setting `http-proxy` globally once
-    // here can't distinguish between a remote-CDN candidate (needs the
-    // proxy) and a BT candidate (must bypass it), so the decision has
-    // to be made per-URL, at open time.
-    // We show our own HUD for volume/brightness swipes (see
-    // `_AdjustmentHud`), so suppress each platform's native
-    // volume-changed overlay to avoid a duplicate indicator.
-    unawaited(FlutterVolumeController.updateShowSystemUI(false));
+    unawaited(_safeSetSystemVolumeUi(false));
     unawaited(_initVolumeAndBrightness());
+    unawaited(
+      _syncEpisodeHistory(
+        episode: _currentEpisode,
+        positionMs: 0,
+        durationMs: 0,
+      ),
+    );
     _scheduleHideControls();
+  }
+
+  void _syncWakelock({bool? isPlaying}) {
+    if (_isDisposing) return;
+    unawaited(
+      _wakelockService.updateForPlayback(
+        isPlaying: isPlaying ?? _player.state.playing,
+        isCasting: _isCasting,
+      ),
+    );
+  }
+
+  Future<void> _safeSetSystemVolumeUi(bool visible) async {
+    try {
+      await FlutterVolumeController.updateShowSystemUI(visible);
+    } on Object {
+      // Ignore MissingPluginException in tests or unsupported platforms.
+    }
   }
 
   Future<void> _initVolumeAndBrightness() async {
     try {
       final volume = await FlutterVolumeController.getVolume();
-      if (volume != null && mounted) setState(() => _volume = volume);
+      if (volume != null && mounted) {
+        setState(() {
+          _volume = volume.clamp(0.0, 1.0);
+          _isMuted = _volume <= 0.001;
+          if (!_isMuted) _preMuteVolume = _volume;
+        });
+      }
     } on Object {
-      // Best-effort only -- if the platform can't report the current
-      // volume, the gesture still works from whatever `_volume` already
-      // is, just possibly out of sync with the system value initially.
+      // Best-effort only.
     }
     if (isDesktopPlatform()) return;
     try {
       final brightness = await ScreenBrightness().application;
       if (mounted) setState(() => _brightness = brightness);
     } on Object {
-      // Same rationale as above.
+      // Best-effort only.
     }
   }
 
-  /// Forwards the app's configured proxy to libmpv's `http-proxy`
-  /// property, *unless* this candidate must be reached directly. Two
-  /// independent reasons to bypass it:
-  ///
-  ///  * [playableUrl] is a loopback address (`127.0.0.1`, `::1`, or
-  ///    `localhost`) -- e.g. a BT candidate's local rqbit stream URL.
-  ///    Loopback traffic must never be routed through the proxy: most
-  ///    proxies refuse to forward requests to loopback/private
-  ///    addresses, which would turn a healthy local stream into a
-  ///    "Failed to open" error.
-  ///  * [source] sets [MediaPlaybackSource.prefersDirectConnection],
-  ///    i.e. its CDN is mainland-China-only and unroutable via a typical
-  ///    overseas proxy exit (see `AgedmPlaybackSource`).
-  ///
-  /// In either case any previously-set proxy is explicitly cleared (empty
-  /// string) so a prior remote candidate's proxy setting can't leak into
-  /// this one.
-  ///
-  /// [playableUrl] must be [MediaPlaybackSource.prepare]'s return value,
-  /// not `source.url` -- the latter throws for BT candidates until
-  /// `prepare()` has run, and it is precisely the prepared URL that is
-  /// loopback.
   Future<void> _configureProxy(
     MediaPlaybackSource source,
     String playableUrl,
@@ -314,13 +327,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     await platform.setProperty('http-proxy', proxyUrl);
   }
 
-  /// Relaxes ffmpeg's local-file-read whitelist so mpv's HLS demuxer can
-  /// open a key file saved alongside a downloaded playlist (see
-  /// `HlsDownloader`'s `#EXT-X-KEY` handling). Scoped to only apply when
-  /// opening a [LocalFilePlaybackSource] -- never for network playback of
-  /// a third-party-hosted m3u8, since this option weakens a security
-  /// boundary and downloaded files are the only ones this app writes
-  /// (and therefore fully trusts) itself.
   Future<void> _configureDemuxerOptions(MediaPlaybackSource source) async {
     final platform = _player.platform;
     if (platform is! NativePlayer) return;
@@ -330,20 +336,129 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
-  /// Whether [url]'s host is a loopback address. Used to detect BT
-  /// candidates (served locally by the rqbit sidecar at
-  /// `http://127.0.0.1:<port>/...`) so their traffic can bypass the
-  /// configured proxy -- see `_configureProxy`.
   bool _isLoopbackUrl(String url) {
     final host = Uri.tryParse(url)?.host;
     return host == '127.0.0.1' || host == '::1' || host == 'localhost';
   }
 
+  int? _resolveBangumiEpisodeId(MergedEpisode target) {
+    final bangumiEpisodes = _bangumiEpisodes;
+    if (bangumiEpisodes == null || bangumiEpisodes.isEmpty) return null;
+    final pool = <MergedEpisode>[
+      if (_mergedEpisodes != null) ..._mergedEpisodes!,
+      target,
+    ];
+    final index = EpisodeSourceIndex.from(pool);
+    for (var i = 0; i < bangumiEpisodes.length; i++) {
+      final ep = bangumiEpisodes[i];
+      final matches = index.matchesAt(i, episode: ep);
+      if (matches.any(
+        (m) => m.sourceId == target.sourceId && m.title == target.title,
+      )) {
+        return ep.episodeId;
+      }
+    }
+    final rawEp = target.episode;
+    final parsedNum = rawEp is RssEpisode
+        ? rawEp.episodeNumber
+        : parseMainEpisodeNumber(target.title);
+    if (parsedNum != null) {
+      for (final ep in bangumiEpisodes) {
+        if (!ep.isMain) continue;
+        if (int.tryParse(ep.ep ?? '') == parsedNum || ep.sort == parsedNum) {
+          return ep.episodeId;
+        }
+      }
+    }
+    return null;
+  }
+
+  Future<void> _syncEpisodeHistory({
+    required MergedEpisode episode,
+    int? positionMs,
+    int? durationMs,
+  }) async {
+    final bangumiEpisodeId = _resolveBangumiEpisodeId(episode);
+    if (bangumiEpisodeId != null) {
+      final lastPlayed = await _lastPlayedStorageFuture;
+      await lastPlayed.set(widget.subjectId, bangumiEpisodeId);
+      if (mounted && !_isDisposing) {
+        ref.invalidate(continueWatchingProvider(subjectId: widget.subjectId));
+      }
+    }
+
+    final watchHistory = await _watchHistoryStorageFuture;
+    final existingEntries = await watchHistory.getAll();
+    String? preservedImageUrl;
+    for (final existing in existingEntries) {
+      if (existing.subjectId == widget.subjectId &&
+          existing.imageUrl != null &&
+          existing.imageUrl!.isNotEmpty) {
+        preservedImageUrl = existing.imageUrl;
+        break;
+      }
+    }
+
+    final effectivePosMs = positionMs ?? _player.state.position.inMilliseconds;
+    final effectiveDurMs = durationMs ?? _player.state.duration.inMilliseconds;
+    await watchHistory.upsert(
+      WatchHistoryEntry(
+        subjectId: widget.subjectId,
+        subjectName: widget.subjectName,
+        imageUrl: preservedImageUrl,
+        episodeTitle: episode.title,
+        sourceId: episode.sourceId,
+        bangumiEpisodeId: bangumiEpisodeId,
+        positionMs: effectivePosMs < 0 ? 0 : effectivePosMs,
+        durationMs: effectiveDurMs < 0 ? 0 : effectiveDurMs,
+        updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  void _onPositionChanged(Duration position) {
+    if (_isDisposing || !mounted) return;
+    final duration = _player.state.duration;
+    if (duration < _minAutoMarkDuration) return;
+    final thresholdMs = (duration.inMilliseconds * 0.85).round();
+    if (position.inMilliseconds < thresholdMs) return;
+    unawaited(_maybeAutoMarkWatched());
+  }
+
+  Future<void> _maybeAutoMarkWatched() async {
+    if (_isDisposing || !mounted) return;
+    final episodeSnapshot = _currentEpisode;
+    final keySnapshot = _positionKey;
+    final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
+    if (_isDisposing || !mounted || !prefs.autoMarkWatched) return;
+    if (_positionKey != keySnapshot) return;
+
+    final bangumiEpisodeId = _resolveBangumiEpisodeId(episodeSnapshot);
+    if (bangumiEpisodeId == null) return;
+    final dedupeKey = '$keySnapshot::$bangumiEpisodeId';
+    if (!_autoMarkedEpisodeKeys.add(dedupeKey)) return;
+
+    await ref
+        .read(
+          subjectEpisodeProgressControllerProvider(widget.subjectId).notifier,
+        )
+        .markWatchedAuto(bangumiEpisodeId);
+  }
+
   Future<void> _savePosition() async {
+    final episodeSnapshot = _currentEpisode;
+    final keySnapshot = _positionKey;
     final position = _player.state.position;
-    if (position < _minResumePosition) return;
-    final storage = await _storageFuture;
-    await storage.setPosition(_positionKey, position.inMilliseconds);
+    final duration = _player.state.duration;
+    if (position >= _minResumePosition) {
+      final storage = await _storageFuture;
+      await storage.setPosition(keySnapshot, position.inMilliseconds);
+    }
+    await _syncEpisodeHistory(
+      episode: episodeSnapshot,
+      positionMs: position.inMilliseconds,
+      durationMs: duration.inMilliseconds,
+    );
   }
 
   Future<void> _clearSavedPosition() async {
@@ -358,19 +473,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     await _player.seek(Duration(milliseconds: savedMs));
   }
 
-  /// Records which half of the screen a vertical drag started in --
-  /// [_handleVerticalDragUpdate] uses this to decide whether the drag
-  /// adjusts brightness (left half) or volume (right half), matching the
-  /// convention used by most video apps.
   void _handleVerticalDragStart(DragStartDetails details) {
     _dragStartX = details.globalPosition.dx;
   }
 
-  /// Left half of the screen adjusts brightness, right half adjusts
-  /// volume -- both by the same fraction of screen height the finger has
-  /// moved, so a full-height drag goes from 0% to 100%. Brightness is
-  /// skipped entirely on desktop (no touch screen to swipe on, and
-  /// mouse-drag-to-dim would be surprising); volume works everywhere.
   void _handleVerticalDragUpdate(DragUpdateDetails details) {
     final startX = _dragStartX;
     if (startX == null) return;
@@ -384,15 +490,45 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
+  Future<void> _setVolume(double value, {required bool showHud}) async {
+    final clamped = value.clamp(0.0, 1.0);
+    final muted = clamped <= 0.001;
+    if (!muted) {
+      _preMuteVolume = clamped;
+    }
+    if (mounted) {
+      setState(() {
+        _volume = clamped;
+        _isMuted = muted;
+        if (showHud) {
+          _showVolumeHud = true;
+          _showBrightnessHud = false;
+        }
+      });
+    }
+    if (showHud) {
+      _scheduleHideHud();
+    }
+    await _player.setVolume(clamped * 100.0);
+    try {
+      await FlutterVolumeController.setVolume(clamped);
+    } on Object {
+      // Best-effort sync with system volume when plugin is available.
+    }
+  }
+
   Future<void> _adjustVolume(double delta) async {
-    final volume = (_volume + delta).clamp(0.0, 1.0);
-    setState(() {
-      _volume = volume;
-      _showVolumeHud = true;
-      _showBrightnessHud = false;
-    });
-    _scheduleHideHud();
-    await FlutterVolumeController.setVolume(volume);
+    await _setVolume(_volume + delta, showHud: true);
+  }
+
+  Future<void> _toggleMute() async {
+    if (_isMuted || _volume <= 0.001) {
+      final restored = _preMuteVolume > 0.001 ? _preMuteVolume : 1.0;
+      await _setVolume(restored, showHud: false);
+    } else {
+      _preMuteVolume = _volume;
+      await _setVolume(0.0, showHud: false);
+    }
   }
 
   Future<void> _adjustBrightness(double delta) async {
@@ -403,7 +539,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _showVolumeHud = false;
     });
     _scheduleHideHud();
-    await ScreenBrightness().setApplicationScreenBrightness(brightness);
+    try {
+      await ScreenBrightness().setApplicationScreenBrightness(brightness);
+    } on Object {
+      // Ignore MissingPluginException in tests.
+    }
   }
 
   void _scheduleHideHud() {
@@ -418,27 +558,284 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     });
   }
 
-  /// Fixed (non-remappable, for now) keyboard shortcuts: space play/pause,
-  /// left/right seek ±10s, up/down adjust volume ±5%, F toggle fullscreen.
-  /// Only handles [KeyDownEvent]s -- key-up/repeat events are ignored so
-  /// each press only fires the action once.
+  // --- Horizontal drag seek preview ---
+
+  void _handleHorizontalDragStart(DragStartDetails details) {
+    _seekDragStartPosition = _player.state.position;
+    _seekDragDeltaPx = 0.0;
+    setState(() => _seekPreviewPosition = _seekDragStartPosition);
+  }
+
+  void _handleHorizontalDragUpdate(DragUpdateDetails details) {
+    final width = MediaQuery.sizeOf(context).width;
+    if (width <= 0) return;
+    _seekDragDeltaPx += details.delta.dx;
+    final offsetMs = ((_seekDragDeltaPx / width) * 180000).round();
+    final rawTargetMs = _seekDragStartPosition.inMilliseconds + offsetMs;
+    final durationMs = _player.state.duration.inMilliseconds;
+    final clampedMs = durationMs > 0
+        ? rawTargetMs.clamp(0, durationMs)
+        : (rawTargetMs < 0 ? 0 : rawTargetMs);
+    setState(() {
+      _seekPreviewPosition = Duration(milliseconds: clampedMs);
+    });
+  }
+
+  void _handleHorizontalDragEnd(DragEndDetails details) {
+    final target = _seekPreviewPosition;
+    setState(() => _seekPreviewPosition = null);
+    if (target != null) {
+      unawaited(_player.seek(target));
+    }
+  }
+
+  void _handleHorizontalDragCancel() {
+    if (_seekPreviewPosition != null) {
+      setState(() => _seekPreviewPosition = null);
+    }
+  }
+
+  // --- Double-tap & 3.0x temporary fast-forward ---
+
+  void _handleDoubleTapDown(TapDownDetails details) {
+    _lastDoubleTapLocalPosition = details.localPosition;
+  }
+
+  void _handleDoubleTap() {
+    if (_controlsVisible) _scheduleHideControls();
+    if (isDesktopPlatform()) {
+      unawaited(_toggleFullscreen());
+      return;
+    }
+    final width = MediaQuery.sizeOf(context).width;
+    final dx = _lastDoubleTapLocalPosition?.dx ?? (width / 2);
+    if (dx < width / 3) {
+      unawaited(_seekBy(const Duration(seconds: -10)));
+    } else if (dx > width * 2 / 3) {
+      unawaited(_seekBy(const Duration(seconds: 10)));
+    } else {
+      unawaited(_player.playOrPause());
+    }
+  }
+
+  void _startTemporaryFastForward() {
+    if (_isTempFastForward) return;
+    _speedBeforeFastForward = _currentSpeed;
+    setState(() => _isTempFastForward = true);
+    unawaited(_player.setRate(_temporaryFastForwardRate));
+  }
+
+  void _stopTemporaryFastForward() {
+    if (!_isTempFastForward) return;
+    final restored = _speedBeforeFastForward ?? _currentSpeed;
+    _speedBeforeFastForward = null;
+    if (mounted) {
+      setState(() => _isTempFastForward = false);
+    } else {
+      _isTempFastForward = false;
+    }
+    unawaited(_player.setRate(restored));
+  }
+
+  // --- Mouse hover wake & auto-hide ---
+
+  void _handleMouseHover(PointerHoverEvent event) {
+    if (!_controlsVisible) {
+      setState(() => _controlsVisible = true);
+    }
+    _scheduleHideControls();
+  }
+
+  // --- Aspect ratio & Skip intro ---
+
+  void _cycleVideoFit() {
+    final nextIndex =
+        (_videoFitCycle.indexOf(_videoFit) + 1) % _videoFitCycle.length;
+    setState(() => _videoFit = _videoFitCycle[nextIndex]);
+    if (_controlsVisible) _scheduleHideControls();
+  }
+
+  Future<void> _skipIntro() async {
+    final position = _player.state.position;
+    final duration = _player.state.duration;
+    Duration? chapterTarget;
+    try {
+      final raw =
+          await (_player.platform as dynamic).getProperty('chapter-list')
+              as String?;
+      if (raw != null && raw.isNotEmpty) {
+        chapterTarget = _resolveChapterSkipTarget(raw, position);
+      }
+    } catch (_) {
+      // PlatformPlayer in tests or non-native backend without chapter-list.
+    }
+
+    var target = chapterTarget ?? (position + _defaultSkipIntroOffset);
+    if (duration > Duration.zero && target > duration) {
+      target = duration;
+    }
+    if (target.isNegative) {
+      target = Duration.zero;
+    }
+    await _player.seek(target);
+  }
+
+  Duration? _resolveChapterSkipTarget(
+    String rawChapterListJson,
+    Duration currentPosition,
+  ) {
+    final decoded = jsonDecode(rawChapterListJson);
+    if (decoded is! List || decoded.length < 2) return null;
+    final chapters = <({String title, double timeSeconds})>[];
+    for (final item in decoded) {
+      if (item is Map) {
+        final time = item['time'];
+        if (time is num) {
+          chapters.add((
+            title: (item['title'] as Object?)?.toString() ?? '',
+            timeSeconds: time.toDouble(),
+          ));
+        }
+      }
+    }
+    if (chapters.length < 2) return null;
+    chapters.sort((a, b) => a.timeSeconds.compareTo(b.timeSeconds));
+
+    final currentSec = currentPosition.inMilliseconds / 1000.0;
+    var currentIdx = -1;
+    for (var i = 0; i < chapters.length; i++) {
+      if (chapters[i].timeSeconds <= currentSec + 0.5) {
+        currentIdx = i;
+      } else {
+        break;
+      }
+    }
+
+    final opPattern = RegExp(
+      r'(\b(op|opening|intro|avant)\b|片头|オープニング)',
+      caseSensitive: false,
+    );
+    if (currentIdx >= 0 && currentIdx + 1 < chapters.length) {
+      if (opPattern.hasMatch(chapters[currentIdx].title)) {
+        return Duration(
+          milliseconds: (chapters[currentIdx + 1].timeSeconds * 1000).round(),
+        );
+      }
+      if (currentIdx + 2 < chapters.length &&
+          opPattern.hasMatch(chapters[currentIdx + 1].title)) {
+        return Duration(
+          milliseconds: (chapters[currentIdx + 2].timeSeconds * 1000).round(),
+        );
+      }
+      return Duration(
+        milliseconds: (chapters[currentIdx + 1].timeSeconds * 1000).round(),
+      );
+    }
+    return null;
+  }
+
+  // --- Prev / Next episode switching ---
+
+  MergedEpisode? _adjacentEpisode({required int offset}) {
+    final episodes = _mergedEpisodes;
+    if (episodes == null) return null;
+    final sameSource = episodes
+        .where((e) => e.sourceId == _currentEpisode.sourceId)
+        .toList();
+    final currentIndex = sameSource.indexWhere(
+      (e) => e.title == _currentEpisode.title,
+    );
+    if (currentIndex == -1) return null;
+    final targetIndex = currentIndex + offset;
+    if (targetIndex < 0 || targetIndex >= sameSource.length) return null;
+    return sameSource[targetIndex];
+  }
+
+  void _switchToEpisode(MergedEpisode next, {bool closeDrawer = false}) {
+    if (next.sourceId == _currentEpisode.sourceId &&
+        next.title == _currentEpisode.title) {
+      if (closeDrawer && _drawerOpen) {
+        setState(() => _drawerOpen = false);
+      }
+      return;
+    }
+    unawaited(_savePosition());
+    setState(() {
+      _currentEpisode = next;
+      _hasAdvancedToNextEpisode = true;
+      _subDelaySeconds = 0.0;
+      if (closeDrawer) _drawerOpen = false;
+    });
+    unawaited(_syncEpisodeHistory(episode: next, positionMs: 0, durationMs: 0));
+  }
+
+  void _playPreviousEpisode() {
+    final prev = _adjacentEpisode(offset: -1);
+    if (prev != null) _switchToEpisode(prev);
+  }
+
+  void _playNextEpisode() {
+    final next = _adjacentEpisode(offset: 1);
+    if (next != null) _switchToEpisode(next);
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
+    if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      if (event is KeyDownEvent) {
+        _rightArrowFastForwardActive = false;
+        _rightArrowHoldTimer?.cancel();
+        _rightArrowHoldTimer = Timer(const Duration(milliseconds: 250), () {
+          _rightArrowFastForwardActive = true;
+          _startTemporaryFastForward();
+        });
+        return KeyEventResult.handled;
+      }
+      if (event is KeyRepeatEvent) {
+        _rightArrowHoldTimer?.cancel();
+        if (!_rightArrowFastForwardActive) {
+          _rightArrowFastForwardActive = true;
+          _startTemporaryFastForward();
+        }
+        return KeyEventResult.handled;
+      }
+      if (event is KeyUpEvent) {
+        final wasHolding = _rightArrowFastForwardActive;
+        _rightArrowHoldTimer?.cancel();
+        _rightArrowFastForwardActive = false;
+        if (wasHolding) {
+          _stopTemporaryFastForward();
+        } else {
+          unawaited(_seekBy(const Duration(seconds: 10)));
+        }
+        return KeyEventResult.handled;
+      }
+    }
+
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     switch (event.logicalKey) {
       case LogicalKeyboardKey.space:
-        _player.playOrPause();
+        unawaited(_player.playOrPause());
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowLeft:
         unawaited(_seekBy(const Duration(seconds: -10)));
-        return KeyEventResult.handled;
-      case LogicalKeyboardKey.arrowRight:
-        unawaited(_seekBy(const Duration(seconds: 10)));
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowUp:
         unawaited(_adjustVolume(0.05));
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowDown:
         unawaited(_adjustVolume(-0.05));
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.bracketLeft:
+        _playPreviousEpisode();
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.bracketRight:
+        _playNextEpisode();
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.keyS:
+        unawaited(_skipIntro());
+        return KeyEventResult.handled;
+      case LogicalKeyboardKey.keyM:
+        unawaited(_toggleMute());
         return KeyEventResult.handled;
       case LogicalKeyboardKey.keyF:
         unawaited(_toggleFullscreen());
@@ -449,6 +846,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       case LogicalKeyboardKey.escape:
         if (_drawerOpen) {
           setState(() => _drawerOpen = false);
+          return KeyEventResult.handled;
+        }
+        if (_isFullscreen) {
+          unawaited(_toggleFullscreen());
           return KeyEventResult.handled;
         }
         return KeyEventResult.ignored;
@@ -464,10 +865,18 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _toggleFullscreen() async {
     if (!mounted) return;
-    if (isFullscreen(context)) {
-      await exitFullscreen(context);
-    } else {
-      await enterFullscreen(context);
+    final next = !_isFullscreen;
+    setState(() => _isFullscreen = next);
+    try {
+      if (widget.debugFullscreenCallback != null) {
+        await widget.debugFullscreenCallback!(next);
+      } else if (next) {
+        await defaultEnterNativeFullscreen();
+      } else {
+        await defaultExitNativeFullscreen();
+      }
+    } on Object {
+      // Ignore native window errors in headless test environments.
     }
   }
 
@@ -495,25 +904,51 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
-  /// Saves a screenshot of the current video frame to the device gallery.
-  /// `saver_gallery` (unlike media_kit's own `Player.screenshot()`, which
-  /// is cross-platform) only ships native implementations for
-  /// Android/iOS/OHOS, so desktop gets a plain "not supported" message
-  /// instead of a broken attempt.
   Future<void> _takeScreenshot() async {
+    final bytes = await _player.screenshot(format: 'image/png');
+    if (bytes == null || !mounted) return;
     if (isDesktopPlatform()) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('暂未支持保存截图')));
+      Directory? targetDir;
+      try {
+        targetDir = await (widget.debugDownloadsDirectoryProvider != null
+            ? widget.debugDownloadsDirectoryProvider!()
+            : getDownloadsDirectory());
+      } on Object {
+        targetDir = null;
       }
+      if (targetDir == null) {
+        try {
+          targetDir = await getApplicationDocumentsDirectory();
+        } on Object {
+          targetDir = null;
+        }
+      }
+      if (targetDir == null) {
+        if (mounted) {
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('截图保存失败：无法访问保存目录')));
+        }
+        return;
+      }
+      if (!await targetDir.exists()) {
+        await targetDir.create(recursive: true);
+      }
+      final fileName =
+          'AniMeow_Screenshot_${DateTime.now().millisecondsSinceEpoch}.png';
+      final file = File(p.join(targetDir.path, fileName));
+      await file.writeAsBytes(bytes, flush: true);
+      if (!mounted) return;
+      _triggerScreenshotFlash();
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('截图已保存：${file.path}')));
       return;
     }
-    final bytes = await _player.screenshot();
-    if (bytes == null || !mounted) return;
+
     final result = await SaverGallery.saveImage(
       bytes,
-      fileName: 'animeko_${DateTime.now().millisecondsSinceEpoch}.jpg',
+      fileName: 'animeko_${DateTime.now().millisecondsSinceEpoch}.png',
       skipIfExists: false,
     );
     if (!mounted) return;
@@ -534,84 +969,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     });
   }
 
-  /// Called when media_kit reports playback has run to completion. Looks
-  /// up the same-source episode list (via
-  /// [subjectEpisodesControllerProvider]) to find the episode right after
-  /// `_currentEpisode` (the actually-playing episode, not the immutable
-  /// [PlayerScreen.episode] this screen was constructed with); if one
-  /// exists, advances playback in place by updating `_currentEpisode` via
-  /// `setState` -- no navigation, no new screen. Matches episodes by
-  /// `title` within the same [MergedEpisode.sourceId] (episodes have no
-  /// other stable identity -- see `MediaEpisode`'s doc comment).
-  ///
-  /// Guarded by [_hasAdvancedToNextEpisode], which stays armed (`true`)
-  /// from the moment an advance is decided here until the
-  /// newly-selected episode's media has actually finished opening --
-  /// disarmed only inside the `ref.listen(provider, ...)` side effect in
-  /// `build()`, after `_player.open`/`setRate`/`_maybeResumePosition`
-  /// have all completed for the new episode. `setState` itself runs
-  /// synchronously and returns long before that point, so disarming the
-  /// guard right after it (as an earlier version of this method did)
-  /// would leave a window during which a duplicate/rapid-fire
-  /// `completed: true` event -- e.g. a second event for the episode
-  /// that just finished, arriving slightly later as its own async
-  /// stream event -- could trigger another, unwanted advance and skip
-  /// two episodes instead of one. Keeping the guard armed for this
-  /// whole window closes that gap.
-  void _maybePlayNextEpisode() {
+  Future<void> _maybePlayNextEpisode() async {
     if (_hasAdvancedToNextEpisode || !mounted) return;
-    final episodes = ref
-        .read(
-          subjectEpisodesControllerProvider(
-            subjectId: widget.subjectId,
-            subjectName: widget.subjectName,
-          ),
-        )
-        .value;
-    if (episodes == null) return;
-    final sameSource = episodes
-        .where((e) => e.sourceId == _currentEpisode.sourceId)
-        .toList();
-    final currentIndex = sameSource.indexWhere(
-      (e) => e.title == _currentEpisode.title,
-    );
-    if (currentIndex == -1 || currentIndex + 1 >= sameSource.length) return;
-    final next = sameSource[currentIndex + 1];
-    _hasAdvancedToNextEpisode = true;
-    setState(() {
-      _currentEpisode = next;
-    });
+    final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
+    if (!mounted || _hasAdvancedToNextEpisode || !prefs.autoPlayNext) return;
+    final next = _adjacentEpisode(offset: 1);
+    if (next == null) return;
+    _switchToEpisode(next);
   }
 
   @override
   void dispose() {
+    _isDisposing = true;
     unawaited(_completedSubscription?.cancel());
     unawaited(_bufferingSubscription?.cancel());
+    unawaited(_errorSubscription?.cancel());
+    unawaited(_playingSubscription?.cancel());
+    unawaited(_positionSubscription?.cancel());
     _savePositionTimer?.cancel();
     _hideControlsTimer?.cancel();
     _bufferTimeoutTimer?.cancel();
+    _rightArrowHoldTimer?.cancel();
     unawaited(_savePosition());
     _hudHideTimer?.cancel();
     _screenshotFlashTimer?.cancel();
-    // Restore each platform's own volume-changed overlay and, on mobile,
-    // hand screen brightness back to whatever the system had it at
-    // before this screen changed it (neither of these `ref`/context, so
-    // -- unlike `_savePosition` -- they're safe to fire from `dispose()`
-    // directly, no `_storageFuture`-style caching needed).
-    unawaited(FlutterVolumeController.updateShowSystemUI(true));
+    unawaited(_wakelockService.disable());
+    unawaited(_safeSetSystemVolumeUi(true));
     if (!isDesktopPlatform()) {
-      unawaited(ScreenBrightness().resetApplicationScreenBrightness());
+      unawaited(
+        ScreenBrightness().resetApplicationScreenBrightness().catchError(
+          (_) {},
+        ),
+      );
     }
-    // media_kit has a known crash where disposing a Player while it is
-    // still playing (i.e. without calling `stop()` first) can invoke a
-    // native FFI callback after it has already been freed, causing a
-    // hard native crash ("Callback invoked after it has been deleted").
-    // Calling `stop()` before `dispose()` is the mitigation recommended
-    // by media_kit maintainers. See media-kit/media-kit#1324, #1340,
-    // #1348 (upstream bug, not fixed in the version pinned in
-    // pubspec.lock as of this fix).
-    //
-    // `State.dispose()` cannot be `async`, so this is fire-and-forget.
+    if (_isFullscreen) {
+      if (widget.debugFullscreenCallback != null) {
+        unawaited(widget.debugFullscreenCallback!(false));
+      } else {
+        unawaited(defaultExitNativeFullscreen().catchError((_) {}));
+      }
+    }
     unawaited(_castChannel.setButtonVisible(false));
     unawaited(_disposePlayer());
     super.dispose();
@@ -619,24 +1016,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _disposePlayer() async {
     await _player.stop();
-    await _player.dispose();
+    if (widget.debugPlayer == null) {
+      await _player.dispose();
+    }
   }
 
   void _retry() {
     setState(() => _playbackError = null);
-    // Release the currently-open candidate (e.g. a `TorrentPlaybackSource`
-    // holding a live torrent download) before the provider re-resolves
-    // and opens a new one -- see `MediaPlaybackSource.dispose()`.
     final previousCandidates = _candidates;
     if (previousCandidates != null) {
       unawaited(previousCandidates[_candidateIndex].dispose());
     }
     _candidateIndex = 0;
-    // Clear `_candidates` (not just the index) so the error listener
-    // above ignores any stale error event that fires for the
-    // about-to-be-superseded player state while the provider is
-    // re-resolving -- see that listener's `candidates == null` guard.
     _candidates = null;
+    _openingOrOpenedPositionKey = null;
     ref.invalidate(
       episodePlayControllerProvider(
         episode: _currentEpisode,
@@ -645,34 +1038,59 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
+  Future<void> _handleResolvedCandidates(
+    String targetPositionKey,
+    List<MediaPlaybackSource> candidates,
+  ) async {
+    if (!mounted || _positionKey != targetPositionKey) return;
+    _openingOrOpenedPositionKey = targetPositionKey;
+    _candidates = candidates;
+    _candidateIndex = 0;
+    setState(() => _playbackError = null);
+    try {
+      await _openCandidate(candidates[_candidateIndex]);
+      if (mounted &&
+          ref.read(castControllerProvider).status == CastStatus.casting) {
+        setState(() {
+          _isCasting = true;
+          _castIsPlaying = true;
+        });
+        _syncWakelock(isPlaying: false);
+        unawaited(
+          _startCasting(
+            candidates[_candidateIndex],
+            ref.read(airPlayCastChannelProvider),
+          ),
+        );
+        unawaited(_player.pause());
+      }
+    } catch (e) {
+      if (mounted) setState(() => _playbackError = e.toString());
+    }
+  }
+
   Future<void> _openCandidate(MediaPlaybackSource source) async {
-    // Close the gap between the `data` branch of `playback.when(...)`
-    // rendering (i.e. `episodePlayControllerProvider` resolved a
-    // playback URL) and media_kit's own `stream.buffering` event
-    // actually firing (which happens asynchronously after `open()` is
-    // called) -- without this, there's a brief window where the loading
-    // overlay would incorrectly disappear.
     if (mounted) setState(() => _isBuffering = true);
     final playableUrl = await source.prepare();
     await _configureProxy(source, playableUrl);
     await _configureDemuxerOptions(source);
     await _player.open(Media(playableUrl, httpHeaders: source.headers));
-    final speed = await ref.read(playbackSpeedControllerProvider.future);
-    await _player.setRate(speed);
+    final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
+    _playbackPrefs = prefs;
+    if (!_initialSpeedLoaded) {
+      _currentSpeed = prefs.defaultSpeed;
+      _initialSpeedLoaded = true;
+      if (mounted) setState(() {});
+    }
+    final activeRate = _isTempFastForward
+        ? _temporaryFastForwardRate
+        : _currentSpeed;
+    await _player.setRate(activeRate);
     await _maybeResumePosition();
+    await _syncEpisodeHistory(episode: _currentEpisode);
     if (mounted) _hasAdvancedToNextEpisode = false;
   }
 
-  /// Starts native AirPlay playback for [source], called when
-  /// `CastController` transitions into `CastStatus.casting`. Wrapped in
-  /// try/catch for the same reason the `ref.listen(provider, ...)`
-  /// listener above wraps `_openCandidate` in one: `startCast` is a
-  /// bare `MethodChannel.invokeMethod` call, and a synchronous
-  /// rejection from the native side here has no other path back to
-  /// `CastController`'s event-stream-driven state machine (that stream
-  /// only reacts to events the native side later *pushes*, not to this
-  /// call's own immediate failure) -- without this, the local player
-  /// would be left paused with no recovery and no feedback.
   Future<void> _startCasting(
     MediaPlaybackSource source,
     AirPlayCastChannel channel,
@@ -693,24 +1111,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
-  /// Manually switches to a different playback candidate at [newIndex]
-  /// (e.g. a different BT release/subtitle group, or a different CDN
-  /// line), preserving the current in-memory playback position. Disposes
-  /// the previously-open candidate first, matching the fire-and-forget
-  /// `unawaited(dispose())` pattern used by the automatic fallback paths
-  /// above and by `_retry()`.
-  ///
-  /// Guarded by [_isSwitchingCandidate]: a second call while one is
-  /// already in flight is a no-op, same idiom as the `candidates == null`
-  /// staleness checks elsewhere in this class. Without this, reopening
-  /// the line-switch sheet and picking a second candidate before the
-  /// first `_openCandidate` call (which can take several seconds, e.g.
-  /// for a BT candidate needing `prepare()`) has finished would race
-  /// both calls against `_candidateIndex` and `_player`, and the button
-  /// in `PlayerBottomBar` is disabled while this flag is set as the
-  /// primary defense -- the flag itself is the correctness backstop for
-  /// any race that slips through (e.g. a rapid double-tap before the
-  /// `setState` in the `finally` block below propagates).
   Future<void> _switchToCandidate(int newIndex) async {
     final candidates = _candidates;
     if (candidates == null ||
@@ -725,11 +1125,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       unawaited(previous.dispose());
       _candidateIndex = newIndex;
       await _openCandidate(candidates[newIndex]);
-      // `_openCandidate` -> `_maybeResumePosition()` seeks to the
-      // last *persisted* (SharedPreferences) position, not the in-memory
-      // position at the moment of switching -- overwrite it with the
-      // captured value so manual line switches preserve exactly where
-      // playback was, matching mainstream video players' behavior.
       await _player.seek(capturedPosition);
     } finally {
       _isSwitchingCandidate = false;
@@ -755,12 +1150,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
   }
 
-  /// Falls back to the next candidate (or surfaces an error) when
-  /// buffering has been stuck for [_bufferTimeoutTimer]'s duration with
-  /// no progress -- e.g. a `TorrentPlaybackSource` stalled with no
-  /// seeders for the needed piece. Mirrors the same-shaped fallback in
-  /// the `_player.stream.error` listener in `initState`, just triggered
-  /// by a timeout instead of an explicit error event.
+  void _showTrackSwitchSheet() {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1C1C1E),
+      builder: (_) => TrackSwitchSheet(
+        player: _player,
+        initialSubDelay: _subDelaySeconds,
+        onSubDelayChanged: (next) => _subDelaySeconds = next,
+        pickSubtitleFile: widget.debugSubtitleFilePicker,
+      ),
+    );
+  }
+
   void _handleBufferTimeout() {
     _bufferTimeoutTimer = null;
     if (!mounted) return;
@@ -778,30 +1181,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
   }
 
-  /// Renders the collapsible episode/source drawer. `child` is `null`
-  /// (rather than an always-mounted widget sized to zero width) whenever
-  /// the drawer is closed, so its content subtree -- in particular
-  /// [EpisodeSourceGrid] -- fully unmounts instead of merely shrinking.
-  /// This is intentional: [EpisodeSourceGrid] keeps its own filter-chip
-  /// selection as internal state, and unmounting is what makes that
-  /// state reset to the currently playing source every time the drawer
-  /// reopens, rather than carrying over the last browsing filter.
-  ///
-  /// `onEpisodeSelected` arms [_hasAdvancedToNextEpisode] (`true`) the
-  /// same way [_maybePlayNextEpisode] arms it before its own
-  /// `_currentEpisode`-changing `setState` -- this is not specific to
-  /// auto-advance. The guard's disarm, in `build()`'s
-  /// `ref.listen(provider, ...)` callback, is generic: it resets to
-  /// `false` once whatever episode is *currently* `_currentEpisode` has
-  /// actually finished opening, regardless of whether that episode
-  /// became current via auto-advance or manual selection here. Arming on
-  /// every switch trigger is what closes the race where the user picks a
-  /// new episode from the drawer while the old one is still loaded and
-  /// media_kit fires a stale/duplicate `completed: true` event for it:
-  /// without the guard armed, `_maybePlayNextEpisode` would run
-  /// unguarded during that window, read the already-updated
-  /// `_currentEpisode`, and silently advance past the episode the user
-  /// just selected.
   Widget _buildDrawer() {
     return Positioned(
       top: 0,
@@ -831,11 +1210,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                           currentEpisode: _currentEpisode,
                           initialSourceId: _currentEpisode.sourceId,
                           onEpisodeSelected: (episode) {
-                            setState(() {
-                              _currentEpisode = episode;
-                              _hasAdvancedToNextEpisode = true;
-                              _drawerOpen = false;
-                            });
+                            _switchToEpisode(episode, closeDrawer: true);
                           },
                         ),
                         loading: () =>
@@ -856,56 +1231,31 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final currentKey = _positionKey;
     final provider = episodePlayControllerProvider(
       episode: _currentEpisode,
       subjectId: widget.subjectId,
     );
-    // `player.open` is a command, not a declarative value -- it must run
-    // as a side effect exactly once per successful resolution, not on
-    // every `build()` (see design doc "数据流" step 3).
     ref.listen(provider, (previous, next) {
-      next.whenData((candidates) async {
-        _candidates = candidates;
-        _candidateIndex = 0;
-        if (mounted) setState(() => _playbackError = null);
-        try {
-          await _openCandidate(candidates[_candidateIndex]);
-          // The native cast `AVPlayer` is a single shared instance, not
-          // scoped per `PlayerScreen` -- so if a previous episode's
-          // screen left a cast session active (the user navigated away
-          // without disconnecting AirPlay, which this app has no
-          // `stopCast` method to force anyway), that session is still
-          // playing the *old* episode's URL when this new screen opens.
-          // `ref.listen(castControllerProvider, ...)` below only reacts
-          // to *transitions*, so it would never fire here (global status
-          // stays `casting` throughout) and this episode would silently
-          // never be cast. Mirroring how Chromecast-enabled apps keep
-          // casting whatever just started playing locally, this screen
-          // takes over the still-active session with its own candidate.
-          if (mounted &&
-              ref.read(castControllerProvider).status == CastStatus.casting) {
-            setState(() => _castIsPlaying = true);
-            unawaited(
-              _startCasting(
-                candidates[_candidateIndex],
-                ref.read(airPlayCastChannelProvider),
-              ),
-            );
-            unawaited(_player.pause());
-          }
-        } catch (e) {
-          // Without this, a failure here (e.g. `_player.open()` itself
-          // throwing for candidate 0) would become an unobserved async
-          // error -- `whenData`'s callback isn't awaited by `ref.listen`,
-          // so nothing else would ever surface it to the UI.
-          if (mounted) setState(() => _playbackError = e.toString());
-        }
+      next.whenData((candidates) {
+        unawaited(_handleResolvedCandidates(_positionKey, candidates));
       });
     });
+    ref.listen(
+      subjectMainEpisodesControllerProvider(subjectId: widget.subjectId),
+      (previous, next) {
+        next.whenData((episodes) {
+          _bangumiEpisodes = episodes;
+          unawaited(_syncEpisodeHistory(episode: _currentEpisode));
+        });
+      },
+    );
     ref.listen(castControllerProvider, (previous, next) {
       final channel = ref.read(airPlayCastChannelProvider);
+      _isCasting = next.status == CastStatus.casting;
       if (next.status == CastStatus.casting &&
           previous?.status != CastStatus.casting) {
+        _syncWakelock(isPlaying: false);
         final candidates = _candidates;
         if (candidates == null) return;
         if (mounted) setState(() => _castIsPlaying = true);
@@ -918,6 +1268,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           unawaited(_player.seek(Duration(milliseconds: resumeMs)));
         }
         unawaited(_player.play());
+        _syncWakelock(isPlaying: true);
       } else if (next.status == CastStatus.failed) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -925,15 +1276,27 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
         );
         unawaited(_player.play());
+        _syncWakelock(isPlaying: true);
       }
     });
+
+    final playback = ref.watch(provider);
+    if (playback.hasValue && _openingOrOpenedPositionKey != currentKey) {
+      _openingOrOpenedPositionKey = currentKey;
+      final cachedCandidates = playback.value!;
+      Future.microtask(
+        () => _handleResolvedCandidates(currentKey, cachedCandidates),
+      );
+    }
+
     final currentCandidate = _candidates != null && _candidates!.isNotEmpty
         ? _candidates![_candidateIndex]
         : null;
     final castButtonVisible =
         currentCandidate != null && isCastable(currentCandidate);
     final castState = ref.watch(castControllerProvider);
-    final playback = ref.watch(provider);
+    _isCasting = castState.status == CastStatus.casting;
+
     final downloadQueue =
         ref.watch(downloadQueueControllerProvider).value ??
         const <String, DownloadQueueItem>{};
@@ -951,6 +1314,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
         )
         .value;
+    _mergedEpisodes = mergedEpisodes;
+    _bangumiEpisodes = ref
+        .watch(
+          subjectMainEpisodesControllerProvider(subjectId: widget.subjectId),
+        )
+        .value;
+
+    final hasPrevEpisode = _adjacentEpisode(offset: -1) != null;
+    final hasNextEpisode = _adjacentEpisode(offset: 1) != null;
+
     final preferredDownloadSource = mergedEpisodes == null
         ? null
         : resolvePreferredDownloadSource(mergedEpisodes, _currentEpisode.title);
@@ -972,75 +1345,132 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       child: Scaffold(
         backgroundColor: Colors.black,
         body: SafeArea(
-          child: Focus(
-            autofocus: true,
-            onKeyEvent: _handleKeyEvent,
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: _toggleControls,
-              onVerticalDragStart: _handleVerticalDragStart,
-              onVerticalDragUpdate: _handleVerticalDragUpdate,
+          child: MouseRegion(
+            key: const Key('player-mouse-region'),
+            cursor: (_controlsVisible || _drawerOpen)
+                ? SystemMouseCursors.basic
+                : SystemMouseCursors.none,
+            onHover: _handleMouseHover,
+            child: Focus(
+              autofocus: true,
+              onKeyEvent: _handleKeyEvent,
               child: Stack(
                 children: [
-                  playback.when(
-                    loading: () =>
-                        const Center(child: CircularProgressIndicator()),
-                    error: (error, stack) =>
-                        ErrorRetryView(message: '播放失败：$error', onRetry: _retry),
-                    data: (_) => _playbackError != null
-                        ? ErrorRetryView(
-                            message: '播放失败：$_playbackError',
-                            onRetry: _retry,
-                          )
-                        : castState.status == CastStatus.casting
-                        ? CastPlaceholder(
-                            deviceName: castState.deviceName ?? 'AirPlay 设备',
-                            isPlaying: _castIsPlaying,
-                            position: _player.state.position,
-                            duration: _player.state.duration,
-                            onPlayPause: () {
-                              final channel = ref.read(
-                                airPlayCastChannelProvider,
-                              );
-                              if (_castIsPlaying) {
-                                unawaited(channel.pause());
-                              } else {
-                                unawaited(channel.play());
-                              }
-                              setState(() => _castIsPlaying = !_castIsPlaying);
-                            },
-                            onSeek: (value) => unawaited(
-                              ref
-                                  .read(airPlayCastChannelProvider)
-                                  .seek(value.inMilliseconds),
-                            ),
-                          )
-                        // media_kit_video's default AdaptiveVideoControls is
-                        // disabled (controls: NoVideoControls) -- this app
-                        // renders its own custom top/bottom control bars
-                        // instead (see PlayerTopBar/PlayerBottomBar).
-                        //
-                        // `_isBuffering` overlay covers the gap between
-                        // `episodePlayControllerProvider` resolving a
-                        // playback URL (this `data` branch) and
-                        // media_kit actually opening/buffering that URL
-                        // and rendering a first frame -- without it, the
-                        // screen would otherwise go black with no
-                        // indication that it's still loading (also
-                        // covers mid-playback rebuffering stalls).
-                        : Stack(
-                            children: [
-                              Video(
-                                controller: _controller,
-                                controls: NoVideoControls,
-                              ),
-                              if (_isBuffering)
-                                const Center(
-                                  child: CircularProgressIndicator(),
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: _toggleControls,
+                      onDoubleTapDown: _handleDoubleTapDown,
+                      onDoubleTap: _handleDoubleTap,
+                      onVerticalDragStart: _handleVerticalDragStart,
+                      onVerticalDragUpdate: _handleVerticalDragUpdate,
+                      onHorizontalDragStart: _handleHorizontalDragStart,
+                      onHorizontalDragUpdate: _handleHorizontalDragUpdate,
+                      onHorizontalDragEnd: _handleHorizontalDragEnd,
+                      onHorizontalDragCancel: _handleHorizontalDragCancel,
+                      onLongPressStart: (_) => _startTemporaryFastForward(),
+                      onLongPressEnd: (_) => _stopTemporaryFastForward(),
+                      onLongPressCancel: _stopTemporaryFastForward,
+                      child: playback.when(
+                        loading: () =>
+                            const Center(child: CircularProgressIndicator()),
+                        error: (error, stack) => ErrorRetryView(
+                          message: '播放失败：$error',
+                          onRetry: _retry,
+                        ),
+                        data: (_) => _playbackError != null
+                            ? ErrorRetryView(
+                                message: '播放失败：$_playbackError',
+                                onRetry: _retry,
+                              )
+                            : castState.status == CastStatus.casting
+                            ? CastPlaceholder(
+                                deviceName:
+                                    castState.deviceName ?? 'AirPlay 设备',
+                                isPlaying: _castIsPlaying,
+                                position: _player.state.position,
+                                duration: _player.state.duration,
+                                onPlayPause: () {
+                                  final channel = ref.read(
+                                    airPlayCastChannelProvider,
+                                  );
+                                  if (_castIsPlaying) {
+                                    unawaited(channel.pause());
+                                  } else {
+                                    unawaited(channel.play());
+                                  }
+                                  setState(
+                                    () => _castIsPlaying = !_castIsPlaying,
+                                  );
+                                },
+                                onSeek: (value) => unawaited(
+                                  ref
+                                      .read(airPlayCastChannelProvider)
+                                      .seek(value.inMilliseconds),
                                 ),
-                            ],
-                          ),
+                              )
+                            : Stack(
+                                fit: StackFit.expand,
+                                children: [
+                                  if (widget.debugVideoBuilder != null)
+                                    widget.debugVideoBuilder!(
+                                      context,
+                                      _videoFit,
+                                    )
+                                  else
+                                    Video(
+                                      controller: _controller!,
+                                      controls: NoVideoControls,
+                                      fit: _videoFit,
+                                      wakelock: false,
+                                    ),
+                                  if (_isBuffering)
+                                    const Center(
+                                      child: CircularProgressIndicator(),
+                                    ),
+                                ],
+                              ),
+                      ),
+                    ),
                   ),
+                  if (_isTempFastForward)
+                    const Positioned(
+                      top: 72,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: IgnorePointer(
+                          child: Material(
+                            color: Colors.black54,
+                            borderRadius: BorderRadius.all(Radius.circular(20)),
+                            child: Padding(
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 16,
+                                vertical: 8,
+                              ),
+                              child: Text(
+                                '3.0x 快进中 ⏩',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_seekPreviewPosition != null)
+                    Center(
+                      child: IgnorePointer(
+                        child: _SeekPreviewHud(
+                          key: const Key('seek-preview-hud'),
+                          targetPosition: _seekPreviewPosition!,
+                          duration: _player.state.duration,
+                        ),
+                      ),
+                    ),
                   if (_showVolumeHud)
                     Center(
                       child: _AdjustmentHud(
@@ -1055,10 +1485,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         value: _brightness,
                       ),
                     ),
-                  // Screenshot flash feedback -- plain white flash, not a
-                  // BackdropFilter/blur (see `_AdjustmentHud`'s doc comment
-                  // for why), ignoring pointer events so it never blocks
-                  // taps while fading.
                   IgnorePointer(
                     child: AnimatedOpacity(
                       opacity: _screenshotFlash ? 0.6 : 0.0,
@@ -1080,111 +1506,123 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         castButtonVisible: castButtonVisible,
                       ),
                     ),
-                  // Hidden while casting: it drives the local, paused
-                  // `_player` directly (`onPlayPause: _player.playOrPause`
-                  // below), so showing it alongside `CastPlaceholder`'s own
-                  // controls would risk a tap resuming local playback (and
-                  // local audio) concurrently with the AirPlay cast.
                   if (_controlsVisible &&
                       castState.status != CastStatus.casting)
                     Positioned(
                       left: 0,
                       right: 0,
                       bottom: 0,
-                      child: Consumer(
-                        builder: (context, ref, _) {
-                          final speed =
-                              ref
-                                  .watch(playbackSpeedControllerProvider)
-                                  .value ??
-                              1.0;
-                          return StreamBuilder<bool>(
-                            stream: _player.stream.playing,
-                            initialData: _player.state.playing,
-                            builder: (context, playingSnapshot) {
+                      child: StreamBuilder<bool>(
+                        stream: _player.stream.playing,
+                        initialData: _player.state.playing,
+                        builder: (context, playingSnapshot) {
+                          return StreamBuilder<Duration>(
+                            stream: _player.stream.position,
+                            initialData: _player.state.position,
+                            builder: (context, positionSnapshot) {
                               return StreamBuilder<Duration>(
-                                stream: _player.stream.position,
-                                initialData: _player.state.position,
-                                builder: (context, positionSnapshot) {
-                                  return StreamBuilder<Duration>(
-                                    stream: _player.stream.duration,
-                                    initialData: _player.state.duration,
-                                    builder: (context, durationSnapshot) {
-                                      return PlayerBottomBar(
-                                        isPlaying:
-                                            playingSnapshot.data ?? false,
-                                        position:
-                                            positionSnapshot.data ??
-                                            Duration.zero,
-                                        duration:
-                                            durationSnapshot.data ??
-                                            Duration.zero,
-                                        onPlayPause: _player.playOrPause,
-                                        onSeek: _player.seek,
-                                        currentSpeed: speed,
-                                        speedOptions: _playbackSpeeds,
-                                        onSpeedSelected: (value) async {
-                                          await _player.setRate(value);
-                                          await ref
-                                              .read(
-                                                playbackSpeedControllerProvider
-                                                    .notifier,
-                                              )
-                                              .setPlaybackSpeed(value);
-                                        },
-                                        downloadState: downloadState,
-                                        downloadActiveCount:
-                                            activeDownloadCount,
-                                        onDownloadTap: () {
-                                          final alreadyDownloaded =
-                                              downloadState ==
-                                              DownloadButtonState.completed;
-                                          if (shouldEnqueueOnDownloadTap(
-                                            alreadyDownloaded:
-                                                alreadyDownloaded,
-                                            preferredSource:
-                                                preferredDownloadSource,
-                                          )) {
-                                            ref
-                                                .read(
-                                                  downloadQueueControllerProvider
-                                                      .notifier,
-                                                )
-                                                .enqueue(
-                                                  subjectId: widget.subjectId,
-                                                  subjectName:
-                                                      widget.subjectName,
-                                                  episode:
-                                                      preferredDownloadSource!,
-                                                );
-                                          }
-                                          ScaffoldMessenger.of(
-                                            context,
-                                          ).showSnackBar(
-                                            SnackBar(
-                                              content: Text(
-                                                downloadTapMessage(
-                                                  alreadyDownloaded:
-                                                      alreadyDownloaded,
-                                                  preferredSource:
-                                                      preferredDownloadSource,
-                                                  currentSourceId:
-                                                      _currentEpisode.sourceId,
-                                                ),
-                                              ),
+                                stream: _player.stream.duration,
+                                initialData: _player.state.duration,
+                                builder: (context, durationSnapshot) {
+                                  return PlayerBottomBar(
+                                    isPlaying: playingSnapshot.data ?? false,
+                                    position:
+                                        positionSnapshot.data ?? Duration.zero,
+                                    duration:
+                                        durationSnapshot.data ?? Duration.zero,
+                                    onPlayPause: _player.playOrPause,
+                                    onPreviousEpisode: hasPrevEpisode
+                                        ? _playPreviousEpisode
+                                        : null,
+                                    onNextEpisode: hasNextEpisode
+                                        ? _playNextEpisode
+                                        : null,
+                                    onSkipIntro: _skipIntro,
+                                    onSeek: _player.seek,
+                                    showVolumeControl: isDesktopPlatform(),
+                                    volume: _volume * 100.0,
+                                    isMuted: _isMuted,
+                                    onToggleMute: isDesktopPlatform()
+                                        ? _toggleMute
+                                        : null,
+                                    onVolumeChanged: isDesktopPlatform()
+                                        ? (val) => unawaited(
+                                            _setVolume(
+                                              val / 100.0,
+                                              showHud: false,
                                             ),
-                                          );
-                                        },
-                                        onLineSwitch:
-                                            (_candidates?.length ?? 0) > 1 &&
-                                                !_isSwitchingCandidate
-                                            ? _showLineSwitchSheet
-                                            : null,
-                                        onDrawerToggle: _toggleDrawer,
-                                        onFullscreenToggle: _toggleFullscreen,
-                                        isFullscreen: isFullscreen(context),
+                                          )
+                                        : null,
+                                    currentSpeed: _currentSpeed,
+                                    speedOptions: _playbackSpeeds,
+                                    onSpeedSelected: (value) async {
+                                      setState(() => _currentSpeed = value);
+                                      if (!_isTempFastForward) {
+                                        await _player.setRate(value);
+                                      }
+                                      final prefs =
+                                          _playbackPrefs ??
+                                          await _playbackPreferencesFuture;
+                                      await prefs.setDefaultSpeed(value);
+                                      if (mounted && !_isDisposing) {
+                                        await ref
+                                            .read(
+                                              playbackSpeedControllerProvider
+                                                  .notifier,
+                                            )
+                                            .setPlaybackSpeed(value);
+                                      }
+                                    },
+                                    onTrackSwitch: _showTrackSwitchSheet,
+                                    videoFit: _videoFit,
+                                    onVideoFitToggle: _cycleVideoFit,
+                                    downloadState: downloadState,
+                                    downloadActiveCount: activeDownloadCount,
+                                    onDownloadTap: () {
+                                      final alreadyDownloaded =
+                                          downloadState ==
+                                          DownloadButtonState.completed;
+                                      if (shouldEnqueueOnDownloadTap(
+                                        alreadyDownloaded: alreadyDownloaded,
+                                        preferredSource:
+                                            preferredDownloadSource,
+                                      )) {
+                                        ref
+                                            .read(
+                                              downloadQueueControllerProvider
+                                                  .notifier,
+                                            )
+                                            .enqueue(
+                                              subjectId: widget.subjectId,
+                                              subjectName: widget.subjectName,
+                                              episode: preferredDownloadSource!,
+                                            );
+                                      }
+                                      ScaffoldMessenger.of(
+                                        context,
+                                      ).showSnackBar(
+                                        SnackBar(
+                                          content: Text(
+                                            downloadTapMessage(
+                                              alreadyDownloaded:
+                                                  alreadyDownloaded,
+                                              preferredSource:
+                                                  preferredDownloadSource,
+                                              currentSourceId:
+                                                  _currentEpisode.sourceId,
+                                            ),
+                                          ),
+                                        ),
                                       );
                                     },
+                                    onLineSwitch:
+                                        (_candidates?.length ?? 0) > 1 &&
+                                            !_isSwitchingCandidate
+                                        ? _showLineSwitchSheet
+                                        : null,
+                                    onDrawerToggle: _toggleDrawer,
+                                    onFullscreenToggle: _toggleFullscreen,
+                                    isFullscreen: _isFullscreen,
                                   );
                                 },
                               );
@@ -1218,29 +1656,13 @@ DownloadButtonState _downloadButtonState(
 }
 
 /// Whether tapping the player's download button should actually enqueue a
-/// download, given the button's current state. Extracted as a pure
-/// function (alongside [downloadTapMessage]) so this branching is
-/// unit-testable without a real `Player`/widget tree.
-///
-/// Never enqueues when the episode is already downloaded (avoids silently
-/// re-downloading over a completed file) or when no registered HTTP source
-/// has this episode at all.
+/// download, given the button's current state.
 bool shouldEnqueueOnDownloadTap({
   required bool alreadyDownloaded,
   required MergedEpisode? preferredSource,
 }) => !alreadyDownloaded && preferredSource != null;
 
-/// The SnackBar message to show after the player's download button is
-/// tapped.
-///
-/// Bug fix: previously, tapping the button while watching from a source
-/// that is itself directly downloadable (e.g. xifan) enqueued the download
-/// but showed no feedback at all -- the only "confirmation" was the
-/// button's icon quietly changing, which is easy to miss (see the "点击
-/// 下载按钮没有效果" bug report). This function is called unconditionally
-/// on every tap so every outcome -- already downloaded, no source
-/// available, enqueued from the current source, or enqueued from a
-/// different source -- always shows something.
+/// The SnackBar message to show after the player's download button is tapped.
 String downloadTapMessage({
   required bool alreadyDownloaded,
   required MergedEpisode? preferredSource,
@@ -1268,12 +1690,59 @@ IconData _brightnessIcon(double brightness) {
   return Icons.brightness_high;
 }
 
+String _formatHudDuration(Duration duration) {
+  final totalSeconds = duration.inSeconds < 0 ? 0 : duration.inSeconds;
+  final hours = totalSeconds ~/ 3600;
+  final minutes = ((totalSeconds % 3600) ~/ 60).toString().padLeft(2, '0');
+  final seconds = (totalSeconds % 60).toString().padLeft(2, '0');
+  if (hours > 0) {
+    return '${hours.toString().padLeft(2, '0')}:$minutes:$seconds';
+  }
+  return '$minutes:$seconds';
+}
+
+class _SeekPreviewHud extends StatelessWidget {
+  const _SeekPreviewHud({
+    super.key,
+    required this.targetPosition,
+    required this.duration,
+  });
+
+  final Duration targetPosition;
+  final Duration duration;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.black54,
+      borderRadius: BorderRadius.circular(12),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.swap_horiz_rounded, color: Colors.white, size: 22),
+            const SizedBox(width: 8),
+            Text(
+              duration > Duration.zero
+                  ? '${_formatHudDuration(targetPosition)} / ${_formatHudDuration(duration)}'
+                  : _formatHudDuration(targetPosition),
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 15,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Floating feedback shown while a vertical swipe is adjusting volume or
-/// brightness (see `_handleVerticalDragUpdate`). Deliberately does not use
-/// `BackdropFilter`/`ImageFilter.blur` -- layering either over the video
-/// surface is a known source of a native Impeller crash (see
-/// flutter/flutter#185506); a plain semi-transparent `Material` avoids it
-/// entirely while still reading clearly over video content.
+/// brightness. Deliberately does not use `BackdropFilter`/`ImageFilter.blur`
+/// (avoids Impeller crash flutter/flutter#185506).
 class _AdjustmentHud extends StatelessWidget {
   const _AdjustmentHud({required this.icon, required this.value});
 
