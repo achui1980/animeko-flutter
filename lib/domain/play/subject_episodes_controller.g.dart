@@ -53,7 +53,7 @@ final class SubjectEpisodesControllerProvider
 }
 
 String _$subjectEpisodesControllerHash() =>
-    r'91470fb31ecbc758a76ce6a9eebf646190fb6e4e';
+    r'd8cdfd44249a8726d9763755c7fc9fcb5c98e878';
 
 final class SubjectEpisodesControllerFamily extends $Family
     with

@@ -59,7 +59,7 @@ final class CastControllerProvider
   }
 }
 
-String _$castControllerHash() => r'b3e6a9f898566e0195cb79d06076a5e84caab07e';
+String _$castControllerHash() => r'6457e61622d98771cc71ae22a0df0e260ce9ca92';
 
 /// Reacts to native `AirPlayCastEngine` lifecycle events (via
 /// [airPlayCastChannelProvider]) and exposes the current [CastState] to
