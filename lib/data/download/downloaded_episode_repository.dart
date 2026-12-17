@@ -117,19 +117,20 @@ class DownloadedEpisodeRepository {
     int? totalBytes,
     int? downloadedSegments,
     int? totalSegments,
-  }) => (_db.update(
-    _db.downloadedEpisodes,
-  )..where((row) => row.episodeKey.equals(episodeKey))).write(
-    DownloadedEpisodesCompanion(
-      receivedBytes: receivedBytes == null
-          ? const Value.absent()
-          : Value(receivedBytes),
-      totalBytes: Value(totalBytes),
-      downloadedSegments: Value(downloadedSegments),
-      totalSegments: Value(totalSegments),
-      lastProgressAt: Value(_now()),
-    ),
-  );
+  }) =>
+      (_db.update(
+        _db.downloadedEpisodes,
+      )..where((row) => row.episodeKey.equals(episodeKey))).write(
+        DownloadedEpisodesCompanion(
+          receivedBytes: receivedBytes == null
+              ? const Value.absent()
+              : Value(receivedBytes),
+          totalBytes: Value(totalBytes),
+          downloadedSegments: Value(downloadedSegments),
+          totalSegments: Value(totalSegments),
+          lastProgressAt: Value(_now()),
+        ),
+      );
 
   Future<void> delete(String episodeKey) => (_db.delete(
     _db.downloadedEpisodes,
@@ -145,11 +146,12 @@ class DownloadedEpisodeRepository {
   Future<DownloadedEpisode?> findCompletedForEpisode(
     int subjectId,
     String episodeTitle,
-  ) => (_db.select(_db.downloadedEpisodes)
-        ..where((row) => row.subjectId.equals(subjectId))
-        ..where((row) => row.episodeLabel.equals(episodeTitle))
-        ..where((row) => row.status.equals(DownloadStatus.completed.name)))
-      .getSingleOrNull();
+  ) =>
+      (_db.select(_db.downloadedEpisodes)
+            ..where((row) => row.subjectId.equals(subjectId))
+            ..where((row) => row.episodeLabel.equals(episodeTitle))
+            ..where((row) => row.status.equals(DownloadStatus.completed.name)))
+          .getSingleOrNull();
 
   /// Deletes the DB record for [episodeKey] and, best-effort, its backing
   /// files. Used by the UI's manual delete action and by
@@ -165,7 +167,8 @@ class DownloadedEpisodeRepository {
   Future<void> deleteWithFiles(String episodeKey) async {
     final row = await findByKey(episodeKey);
     if (row == null) return;
-    final dirPath = row.episodeDir ??
+    final dirPath =
+        row.episodeDir ??
         (row.status == DownloadStatus.completed.name
             ? Directory(row.localPath).parent.path
             : row.localPath);

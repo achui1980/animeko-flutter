@@ -39,7 +39,9 @@ Future<void> _pump(
         // pending" invariant when the DownloadPanel bottom sheet is opened.
         // Override with a fixed empty stream, matching the workaround
         // already used in download_panel_test.dart.
-        downloadedEpisodesProvider.overrideWith((ref) => Stream.value(const [])),
+        downloadedEpisodesProvider.overrideWith(
+          (ref) => Stream.value(const []),
+        ),
       ],
       child: const MaterialApp(home: HomeScreen()),
     ),
@@ -66,7 +68,9 @@ void main() {
     tester,
   ) async {
     await _pump(tester, const {
-      '1::anime1::1': DownloadQueueItem(status: DownloadQueueStatus.downloading),
+      '1::anime1::1': DownloadQueueItem(
+        status: DownloadQueueStatus.downloading,
+      ),
       '1::anime1::2': DownloadQueueItem(status: DownloadQueueStatus.queued),
       '2::xifan::1': DownloadQueueItem(status: DownloadQueueStatus.downloading),
     });

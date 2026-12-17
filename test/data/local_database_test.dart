@@ -201,55 +201,52 @@ void main() {
     },
   );
 
-  test(
-    'onUpgrade from schema 4 adds the download progress columns',
-    () async {
-      // downloadedEpisodes already exists at schema 4 (added by an earlier
-      // migration); simulate a schema-4 database by dropping just the new
-      // columns this migration adds, then run the real onUpgrade callback
-      // for the 4 -> 5 step.
-      await db.customStatement(
-        'ALTER TABLE downloaded_episodes DROP COLUMN received_bytes',
-      );
-      await db.customStatement(
-        'ALTER TABLE downloaded_episodes DROP COLUMN total_bytes',
-      );
-      await db.customStatement(
-        'ALTER TABLE downloaded_episodes DROP COLUMN downloaded_segments',
-      );
-      await db.customStatement(
-        'ALTER TABLE downloaded_episodes DROP COLUMN total_segments',
-      );
-      await db.customStatement(
-        'ALTER TABLE downloaded_episodes DROP COLUMN last_progress_at',
-      );
-      await db.customStatement(
-        'ALTER TABLE downloaded_episodes DROP COLUMN episode_dir',
-      );
+  test('onUpgrade from schema 4 adds the download progress columns', () async {
+    // downloadedEpisodes already exists at schema 4 (added by an earlier
+    // migration); simulate a schema-4 database by dropping just the new
+    // columns this migration adds, then run the real onUpgrade callback
+    // for the 4 -> 5 step.
+    await db.customStatement(
+      'ALTER TABLE downloaded_episodes DROP COLUMN received_bytes',
+    );
+    await db.customStatement(
+      'ALTER TABLE downloaded_episodes DROP COLUMN total_bytes',
+    );
+    await db.customStatement(
+      'ALTER TABLE downloaded_episodes DROP COLUMN downloaded_segments',
+    );
+    await db.customStatement(
+      'ALTER TABLE downloaded_episodes DROP COLUMN total_segments',
+    );
+    await db.customStatement(
+      'ALTER TABLE downloaded_episodes DROP COLUMN last_progress_at',
+    );
+    await db.customStatement(
+      'ALTER TABLE downloaded_episodes DROP COLUMN episode_dir',
+    );
 
-      await db.migration.onUpgrade(Migrator(db), 4, 5);
+    await db.migration.onUpgrade(Migrator(db), 4, 5);
 
-      await db
-          .into(db.downloadedEpisodes)
-          .insert(
-            DownloadedEpisodesCompanion.insert(
-              sourceId: 'anime1',
-              subjectId: 1,
-              episodeKey: '1::anime1::1',
-              subjectName: '测试番剧',
-              episodeLabel: '1',
-              localPath: '/tmp/one.mp4',
-              format: 'mp4',
-              status: 'completed',
-              createdAt: DateTime(2026, 9, 17),
-            ),
-          );
-      final row = await db.select(db.downloadedEpisodes).getSingle();
-      expect(row.receivedBytes, 0);
-      expect(row.totalBytes, isNull);
-      expect(row.episodeDir, isNull);
-    },
-  );
+    await db
+        .into(db.downloadedEpisodes)
+        .insert(
+          DownloadedEpisodesCompanion.insert(
+            sourceId: 'anime1',
+            subjectId: 1,
+            episodeKey: '1::anime1::1',
+            subjectName: '测试番剧',
+            episodeLabel: '1',
+            localPath: '/tmp/one.mp4',
+            format: 'mp4',
+            status: 'completed',
+            createdAt: DateTime(2026, 9, 17),
+          ),
+        );
+    final row = await db.select(db.downloadedEpisodes).getSingle();
+    expect(row.receivedBytes, 0);
+    expect(row.totalBytes, isNull);
+    expect(row.episodeDir, isNull);
+  });
 
   test('searchHistory table round-trips a row', () async {
     await db

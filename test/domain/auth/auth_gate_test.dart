@@ -54,39 +54,34 @@ Widget _wrap(AuthState initialState, {required ValueSetter<bool> onResult}) {
 }
 
 void main() {
-  testWidgets(
-    'when unauthenticated, pushes /login and returns false',
-    (tester) async {
-      bool? result;
-      await tester.pumpWidget(
-        _wrap(const AuthUnauthenticated(), onResult: (v) => result = v),
-      );
+  testWidgets('when unauthenticated, pushes /login and returns false', (
+    tester,
+  ) async {
+    bool? result;
+    await tester.pumpWidget(
+      _wrap(const AuthUnauthenticated(), onResult: (v) => result = v),
+    );
 
-      await tester.tap(find.text('Guarded action'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.text('Guarded action'));
+    await tester.pumpAndSettle();
 
-      expect(result, isFalse);
-      expect(find.text('Login screen'), findsOneWidget);
-    },
-  );
+    expect(result, isFalse);
+    expect(find.text('Login screen'), findsOneWidget);
+  });
 
-  testWidgets(
-    'when authenticated, does not navigate and returns true',
-    (tester) async {
-      bool? result;
-      await tester.pumpWidget(
-        _wrap(
-          const AuthAuthenticated('user-1'),
-          onResult: (v) => result = v,
-        ),
-      );
+  testWidgets('when authenticated, does not navigate and returns true', (
+    tester,
+  ) async {
+    bool? result;
+    await tester.pumpWidget(
+      _wrap(const AuthAuthenticated('user-1'), onResult: (v) => result = v),
+    );
 
-      await tester.tap(find.text('Guarded action'));
-      await tester.pumpAndSettle();
+    await tester.tap(find.text('Guarded action'));
+    await tester.pumpAndSettle();
 
-      expect(result, isTrue);
-      expect(find.text('Login screen'), findsNothing);
-      expect(find.text('Guarded action'), findsOneWidget);
-    },
-  );
+    expect(result, isTrue);
+    expect(find.text('Login screen'), findsNothing);
+    expect(find.text('Guarded action'), findsOneWidget);
+  });
 }

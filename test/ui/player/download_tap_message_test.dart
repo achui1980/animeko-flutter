@@ -38,45 +38,39 @@ void main() {
       );
     });
 
-    test(
-      'enqueuing from the source currently playing still confirms -- this '
-      'is the bug: the player previously showed nothing here',
-      () {
-        const source = MergedEpisode(
-          episode: _FakeEpisode('xifan', '第1集'),
-          sourceId: 'xifan',
-        );
+    test('enqueuing from the source currently playing still confirms -- this '
+        'is the bug: the player previously showed nothing here', () {
+      const source = MergedEpisode(
+        episode: _FakeEpisode('xifan', '第1集'),
+        sourceId: 'xifan',
+      );
 
-        expect(
-          downloadTapMessage(
-            alreadyDownloaded: false,
-            preferredSource: source,
-            currentSourceId: 'xifan',
-          ),
-          '已加入下载队列',
-        );
-      },
-    );
+      expect(
+        downloadTapMessage(
+          alreadyDownloaded: false,
+          preferredSource: source,
+          currentSourceId: 'xifan',
+        ),
+        '已加入下载队列',
+      );
+    });
 
-    test(
-      'enqueuing from a different source than the one currently playing '
-      'names the source that will actually be used',
-      () {
-        const source = MergedEpisode(
-          episode: _FakeEpisode('anime1', '第1集'),
-          sourceId: 'anime1',
-        );
+    test('enqueuing from a different source than the one currently playing '
+        'names the source that will actually be used', () {
+      const source = MergedEpisode(
+        episode: _FakeEpisode('anime1', '第1集'),
+        sourceId: 'anime1',
+      );
 
-        expect(
-          downloadTapMessage(
-            alreadyDownloaded: false,
-            preferredSource: source,
-            currentSourceId: 'mikan',
-          ),
-          '已加入下载队列（将从 anime1 下载）',
-        );
-      },
-    );
+      expect(
+        downloadTapMessage(
+          alreadyDownloaded: false,
+          preferredSource: source,
+          currentSourceId: 'mikan',
+        ),
+        '已加入下载队列（将从 anime1 下载）',
+      );
+    });
   });
 
   group('shouldEnqueueOnDownloadTap', () {

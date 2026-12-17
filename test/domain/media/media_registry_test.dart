@@ -12,6 +12,8 @@ import 'package:animeko_flutter/data/omofun/omofun_api.dart';
 import 'package:animeko_flutter/data/omofun/omofun_models.dart';
 import 'package:animeko_flutter/data/rss/mikan_subject_mapping_repository.dart';
 import 'package:animeko_flutter/data/rss/rss_media_source.dart';
+import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
+import 'package:animeko_flutter/data/torrent/torrent_playback_source.dart';
 import 'package:animeko_flutter/data/xifan/xifan_api.dart';
 import 'package:animeko_flutter/data/xifan/xifan_models.dart';
 import 'package:animeko_flutter/data/yinghua/yinghua_api.dart';
@@ -22,6 +24,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class MockAnime1Api extends Mock implements Anime1Api {}
 
@@ -474,4 +477,75 @@ void main() {
     ).captured.cast<String>();
     expect(urls, ['https://mikanani.me/RSS/Bangumi?bangumiId=$bangumiId']);
   });
+
+  test(
+    'the registered mikan source is wired with PlaybackPreferencesStorage '
+    'so user-configured subtitle/resolution preferences take effect',
+    () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = PlaybackPreferencesStorage(prefs);
+      await storage.setPreferredSubtitleLang('cht');
+
+      const feedBody = '''<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Mikan Project - 测试动画</title>
+    <link>https://mikanani.me/RSS/Search?searchstr=%E6%B5%8B%E8%AF%95%E5%8A%A8%E7%94%BB</link>
+    <description>Mikan Project - 测试动画</description>
+    <item>
+      <guid isPermaLink="false">[ANi] 测试动画 - 01 [1080P][Baha][WEB-DL][AAC AVC][CHS][MP4]</guid>
+      <link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link>
+      <title>[ANi] 测试动画 - 01 [1080P][Baha][WEB-DL][AAC AVC][CHS][MP4]</title>
+      <description>[ANi] 测试动画 - 01 [500 MB]</description>
+      <torrent xmlns="https://mikanani.me/0.1/"><link>https://mikanani.me/Home/Episode/1111111111111111111111111111111111111111</link><contentLength>524288000</contentLength><pubDate>2026-07-05T22:00:00</pubDate></torrent>
+      <enclosure url="https://mikanani.me/Download/chs.torrent" length="524288000" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <guid isPermaLink="false">[ANi] 测试动画 - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]</guid>
+      <link>https://mikanani.me/Home/Episode/2222222222222222222222222222222222222222</link>
+      <title>[ANi] 测试动画 - 01 [1080P][Baha][WEB-DL][AAC AVC][CHT][MP4]</title>
+      <description>[ANi] 测试动画 - 01 [500 MB]</description>
+      <torrent xmlns="https://mikanani.me/0.1/"><link>https://mikanani.me/Home/Episode/2222222222222222222222222222222222222222</link><contentLength>524288000</contentLength><pubDate>2026-07-05T22:05:00</pubDate></torrent>
+      <enclosure url="https://mikanani.me/Download/cht.torrent" length="524288000" type="application/x-bittorrent" />
+    </item>
+  </channel>
+</rss>''';
+
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+
+      final dio = MockDio();
+      when(() => dio.get<String>(any())).thenAnswer(
+        (_) async => Response<String>(
+          data: feedBody,
+          requestOptions: RequestOptions(path: '/'),
+          statusCode: 200,
+        ),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          mikanRssDioProvider.overrideWithValue(dio),
+          playbackPreferencesStorageProvider.overrideWith(
+            (ref) async => storage,
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final mikan = container
+          .read(mediaSourcesProvider)
+          .firstWhere((s) => s.id == 'mikan');
+      final candidates = await mikan.search('测试动画');
+      final episodes = await mikan.listEpisodes(candidates.single);
+      final lines = await mikan.resolvePlayback(episodes.single);
+
+      expect(
+        (lines.first as TorrentPlaybackSource).release.item.title,
+        contains('[CHT]'),
+      );
+    },
+  );
 }

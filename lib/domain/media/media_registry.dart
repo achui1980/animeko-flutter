@@ -9,9 +9,7 @@ import '../../data/dilidili/dilidili_api.dart';
 import '../../data/dilidili/dilidili_models.dart';
 import '../../data/omofun/omofun_api.dart';
 import '../../data/omofun/omofun_models.dart';
-import '../../data/rss/mikan_subject_mapping_repository.dart';
 import '../../data/rss/rss_media_source.dart';
-import '../../data/torrent/rqbit_engine.dart';
 import '../../data/xifan/xifan_api.dart';
 import '../../data/xifan/xifan_models.dart';
 import '../../data/yinghua/yinghua_api.dart';
@@ -207,11 +205,5 @@ List<MediaSource> mediaSources(Ref ref) => [
   XifanMediaSource(ref.watch(xifanApiProvider)),
   AgedmMediaSource(ref.watch(agedmApiProvider)),
   OmofunMediaSource(ref.watch(omofunApiProvider)),
-  RssMediaSource(
-    mikanRssSourceConfig,
-    ref.watch(mikanRssDioProvider),
-    ref.watch(rqbitEngineProvider),
-    locator: ref.watch(mikanSubjectLocatorProvider),
-    mappingRepository: ref.watch(mikanSubjectMappingRepositoryProvider),
-  ),
+  ref.watch(mikanRssMediaSourceProvider),
 ];

@@ -54,11 +54,8 @@ jobs:
           bash -n scripts/build_macos.sh
           bash -n tools/build_dmg.sh
 
-      - name: Static analysis (lib strict zero-info)
-        run: flutter analyze lib
-
-      - name: Static analysis (full workspace)
-        run: flutter analyze --no-fatal-infos
+      - name: Static analysis (strict zero-issue workspace)
+        run: flutter analyze
 
       - name: Run unit & widget tests
         run: flutter test

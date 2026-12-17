@@ -130,4 +130,4 @@ final class MediaSourcesProvider
   }
 }
 
-String _$mediaSourcesHash() => r'8a2eb5f37ecb1fd3adbf2f0e4cf0c02e69894dc6';
+String _$mediaSourcesHash() => r'5e649cbd4d61ec0bd282eb6df2241815beee2f1d';

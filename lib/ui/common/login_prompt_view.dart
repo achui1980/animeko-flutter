@@ -30,7 +30,11 @@ class LoginPromptView extends StatelessWidget {
               color: colorScheme.secondaryContainer,
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 32, color: colorScheme.onSecondaryContainer),
+            child: Icon(
+              icon,
+              size: 32,
+              color: colorScheme.onSecondaryContainer,
+            ),
           ),
           const SizedBox(height: 12),
           Text(
