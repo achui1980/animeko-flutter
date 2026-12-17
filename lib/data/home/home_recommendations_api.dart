@@ -20,10 +20,7 @@ class HomeRecommendationsApi {
   }) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/v2/home/recommendations',
-      queryParameters: {
-        if (offset != null) 'offset': offset,
-        if (limit != null) 'limit': limit,
-      },
+      queryParameters: {'offset': ?offset, 'limit': ?limit},
     );
     return HomeRecommendationsResponse.fromJson(response.data!);
   }

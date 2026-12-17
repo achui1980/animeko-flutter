@@ -1,10 +1,14 @@
 // lib/app/main.dart
+import 'dart:async';
+import 'dart:ui' show AppExitResponse;
+
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:media_kit/media_kit.dart';
 
 import '../data/settings/proxy_dio_config.dart';
+import '../data/torrent/rqbit_engine.dart';
 import '../domain/auth/auth_controller.dart';
 import '../domain/settings/dynamic_color_controller.dart';
 import '../domain/settings/proxy_settings_controller.dart';
@@ -46,6 +50,7 @@ Future<void> main() async {
   installProxyHttpOverrides(container);
 
   await container.read(authControllerProvider.notifier).restoreSession();
+  unawaited(RqbitEngine.cleanupStaleTempDirs());
 
   runApp(
     UncontrolledProviderScope(
@@ -55,11 +60,62 @@ Future<void> main() async {
   );
 }
 
-class AnimekoFlutterApp extends ConsumerWidget {
-  const AnimekoFlutterApp({super.key});
+class AnimekoFlutterApp extends ConsumerStatefulWidget {
+  const AnimekoFlutterApp({
+    super.key,
+    this.cleanupTempDirs = RqbitEngine.cleanupStaleTempDirs,
+  });
+
+  final Future<void> Function() cleanupTempDirs;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AnimekoFlutterApp> createState() => _AnimekoFlutterAppState();
+}
+
+class _AnimekoFlutterAppState extends ConsumerState<AnimekoFlutterApp> {
+  late final AppLifecycleListener _lifecycleListener;
+  Future<void>? _cleanupInFlight;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycleListener = AppLifecycleListener(
+      onExitRequested: _handleExitRequested,
+      onDetach: _handleDetach,
+    );
+  }
+
+  @override
+  void dispose() {
+    _lifecycleListener.dispose();
+    super.dispose();
+  }
+
+  Future<AppExitResponse> _handleExitRequested() async {
+    await _shutdownSidecarAndTempDirs();
+    return AppExitResponse.exit;
+  }
+
+  void _handleDetach() {
+    unawaited(_shutdownSidecarAndTempDirs());
+  }
+
+  Future<void> _shutdownSidecarAndTempDirs() {
+    return _cleanupInFlight ??=
+        () async {
+          try {
+            await ref.read(rqbitEngineProvider).shutdown();
+          } catch (_) {}
+          try {
+            await widget.cleanupTempDirs();
+          } catch (_) {}
+        }().whenComplete(() {
+          _cleanupInFlight = null;
+        });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final router = ref.watch(appRouterProvider);
     final themeMode =
         ref.watch(themeModeControllerProvider).value ?? ThemeMode.system;

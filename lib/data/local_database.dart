@@ -8,10 +8,13 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'local_database.g.dart';
 
-/// Cached subject (anime) metadata. Minimal columns for now -- the full
-/// Subject model with tags/characters/staff/etc. is Plan 1b-2/1b-3's job;
-/// this table only proves the persistence layer and its migration path
-/// work.
+/// Legacy Phase 1a subject metadata table retained for schema v5
+/// compatibility and foreign-key integrity ([Episodes], [SubjectCollections]).
+///
+/// Current subject detail flows fetch live data from the Ani/Bangumi APIs,
+/// while `MikanSubjectMappingRepository.readJapaneseName` optionally reads
+/// from this table when rows are present. Do not drop without a coordinated
+/// schema migration.
 class Subjects extends Table {
   IntColumn get id => integer()();
   TextColumn get name => text()();
@@ -22,7 +25,9 @@ class Subjects extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-/// Cached episode metadata for a subject.
+/// Legacy Phase 1a episode metadata table retained for schema v5
+/// compatibility. Not written by current playback or offline-download flows
+/// (offline downloads are tracked in [DownloadedEpisodes]).
 class Episodes extends Table {
   IntColumn get id => integer()();
   IntColumn get subjectId => integer().references(Subjects, #id)();
@@ -33,10 +38,11 @@ class Episodes extends Table {
   Set<Column> get primaryKey => {id};
 }
 
-/// The user's local collection (favorite/watch-progress) state for a
-/// subject, with `dirty`/`syncedAt` tracking for Plan 1b-4's cloud sync:
-/// `dirty` is set on any local edit and cleared once a push to the server
-/// succeeds; `syncedAt` records the last successful sync time.
+/// Legacy Phase 1a local collection table retained for schema v5
+/// compatibility. Collection status and watch progress are currently
+/// synchronized directly against the Ani/Bangumi APIs rather than staged
+/// through `dirty`/`syncedAt` rows here; cover URLs for the collection list
+/// live in [SubjectImageCache].
 class SubjectCollections extends Table {
   IntColumn get subjectId => integer().references(Subjects, #id)();
   TextColumn get collectionType => text()();
@@ -116,25 +122,30 @@ class DownloadedEpisodes extends Table {
   TextColumn get errorMessage => text().nullable()();
   DateTimeColumn get createdAt => dateTime()();
   DateTimeColumn get completedAt => dateTime().nullable()();
+
   /// mp4 downloads: bytes received so far. HLS downloads use
   /// [downloadedSegments] instead (segment-level progress; mp4-level byte
   /// counts for HLS would require re-parsing partial .ts files). Defaults
   /// to 0 so existing rows read back as "no progress" rather than null.
-  IntColumn get receivedBytes =>
-      integer().withDefault(const Constant(0))();
+  IntColumn get receivedBytes => integer().withDefault(const Constant(0))();
+
   /// mp4 downloads: total size from the `Content-Length` header, once
   /// known. Null for HLS (no single Content-Length) and for mp4 downloads
   /// before the response headers arrive.
   IntColumn get totalBytes => integer().nullable()();
+
   /// HLS downloads: segments downloaded so far.
   IntColumn get downloadedSegments => integer().nullable()();
+
   /// HLS downloads: total segment count, counted from the manifest before
   /// downloading starts.
   IntColumn get totalSegments => integer().nullable()();
+
   /// Last time [receivedBytes]/[downloadedSegments] increased. Used by the
   /// worker's stall detection (see `DownloadWorker`); not shown directly in
   /// the UI.
   DateTimeColumn get lastProgressAt => dateTime().nullable()();
+
   /// The directory this episode's file(s) live in, written once by
   /// `DownloadWorker` when it creates the directory. Deletion always uses
   /// this column, never [localPath] (which is a *file* path for completed
