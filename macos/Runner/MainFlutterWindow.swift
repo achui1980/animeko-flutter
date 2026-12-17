@@ -40,15 +40,19 @@ class MainFlutterWindow: NSWindow {
     let eventChannel = FlutterEventChannel(name: "animeko/airplay_cast_events", binaryMessenger: messenger)
 
     let engine = AirPlayCastEngine(methodChannel: methodChannel)
-    let overlay = AirPlayButtonOverlay(parentWindow: self, flutterView: flutterViewController.view)
+    let overlay = AirPlayButtonOverlay(
+      parentWindow: self,
+      flutterView: flutterViewController.view,
+      player: engine.player
+    )
+    overlay.onPickerVisibilityChanged = { [weak engine] isOpen in
+      engine?.emitPickerState(isOpen: isOpen)
+    }
 
     // `setButtonFrame`/`setButtonVisible` control the native floating AirPlay
-    // overlay (Task 5) and are intercepted here rather than forwarded to
-    // `AirPlayCastEngine`, which only knows about playback (`startCast`/
-    // `play`/`pause`/`seek`). Malformed args for these two methods return an
-    // explicit `bad_args` `FlutterError` rather than falling through to
-    // `engine.handle`, which would otherwise report a misleading
-    // "method not implemented" for a method that *is* implemented.
+    // overlay and are intercepted here rather than forwarded to
+    // `AirPlayCastEngine`, which owns playback (`prepareCast`/`clearPreparedCast`/
+    // `startCast`/`play`/`pause`/`seek`).
     methodChannel.setMethodCallHandler { call, result in
       switch call.method {
       case "setButtonFrame":

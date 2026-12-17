@@ -83,4 +83,17 @@ void main() {
     await tester.drag(find.byType(Slider), const Offset(50, 0));
     expect(seekedTo, isNull);
   });
+
+  testWidgets('renders formatted current position and duration label', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      buildPlaceholder(
+        position: const Duration(minutes: 2, seconds: 5),
+        duration: const Duration(minutes: 24, seconds: 10),
+      ),
+    );
+
+    expect(find.text('02:05 / 24:10'), findsOneWidget);
+  });
 }

@@ -63,8 +63,23 @@ class CastPlaceholder extends StatelessWidget {
                   : null,
             ),
           ),
+          Text(
+            '${_formatDuration(position)} / ${_formatDuration(duration)}',
+            style: const TextStyle(color: Colors.white70, fontSize: 13),
+          ),
         ],
       ),
     );
+  }
+
+  String _formatDuration(Duration value) {
+    final safe = value.isNegative ? Duration.zero : value;
+    final hours = safe.inHours;
+    final minutes = safe.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = safe.inSeconds.remainder(60).toString().padLeft(2, '0');
+    if (hours > 0) {
+      return '${hours.toString().padLeft(2, '0')}:$minutes:$seconds';
+    }
+    return '$minutes:$seconds';
   }
 }

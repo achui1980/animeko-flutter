@@ -22,6 +22,26 @@ class AirPlayCastChannel {
   final MethodChannel _methodChannel;
   final EventChannel _eventChannel;
 
+  /// Pre-stages [url] (paused & muted) on the native cast `AVPlayer` so
+  /// macOS creates the underlying `FigPlayer` before the user opens
+  /// `AVRoutePickerView` (an `AVPlayer` with `currentItem == nil` has no
+  /// `FigPlayer` and never fires `isExternalPlaybackActive`).
+  Future<void> prepareCast({
+    required String url,
+    required Map<String, String> headers,
+  }) async {
+    await _methodChannel.invokeMethod('prepareCast', {
+      'url': url,
+      'headers': headers,
+    });
+  }
+
+  /// Releases any pre-staged `AVPlayerItem` when no active cast session is
+  /// running.
+  Future<void> clearPreparedCast() async {
+    await _methodChannel.invokeMethod('clearPreparedCast');
+  }
+
   /// Starts casting [url] (with [headers], if any) on the native cast
   /// `AVPlayer`, seeking to [positionMs] before playing.
   Future<void> startCast({

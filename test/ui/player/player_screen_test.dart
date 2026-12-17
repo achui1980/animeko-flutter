@@ -12,7 +12,9 @@ import 'package:animeko_flutter/data/play/watch_history_storage.dart';
 import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
+import 'package:animeko_flutter/data/xifan/xifan_models.dart';
 import 'package:animeko_flutter/domain/download/download_queue_controller.dart';
+import 'package:animeko_flutter/domain/download/local_file_playback_source.dart';
 import 'package:animeko_flutter/domain/media/media_registry.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/episode_play_controller.dart';
@@ -142,9 +144,25 @@ class _RecordingProgressController extends SubjectEpisodeProgressController {
 class _FakeAirPlayCastChannel implements AirPlayCastChannel {
   final StreamController<CastEvent> controller =
       StreamController<CastEvent>.broadcast();
+  final List<String> preparedUrls = <String>[];
+  final List<String> startedUrls = <String>[];
+  int clearPreparedCalls = 0;
 
   @override
   Stream<CastEvent> get events => controller.stream;
+
+  @override
+  Future<void> prepareCast({
+    required String url,
+    required Map<String, String> headers,
+  }) async {
+    preparedUrls.add(url);
+  }
+
+  @override
+  Future<void> clearPreparedCast() async {
+    clearPreparedCalls++;
+  }
 
   @override
   Future<void> pause() async {}
@@ -171,7 +189,9 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
     required String url,
     required Map<String, String> headers,
     required int positionMs,
-  }) async {}
+  }) async {
+    startedUrls.add(url);
+  }
 
   void dispose() {
     controller.close();
@@ -250,6 +270,7 @@ void main() {
 
   Widget buildHarness({
     MergedEpisode initialEpisode = ep1,
+    List<MediaPlaybackSource>? overrideCandidatesForInitial,
     Future<Directory?> Function()? downloadsDirectoryProvider,
     SubtitleFilePicker? subtitleFilePicker,
   }) {
@@ -281,9 +302,15 @@ void main() {
             episode: ep,
             subjectId: subjectId,
           ).overrideWith(
-            () => _StubEpisodePlayController([
-              _TestPlaybackSource('https://cdn.example.com/${ep.title}.mp4'),
-            ]),
+            () => _StubEpisodePlayController(
+              ep == initialEpisode && overrideCandidatesForInitial != null
+                  ? overrideCandidatesForInitial
+                  : [
+                      _TestPlaybackSource(
+                        'https://cdn.example.com/${ep.title}.mp4',
+                      ),
+                    ],
+            ),
           ),
           downloadedEpisodeForEpisodeProvider(
             subjectId,
@@ -762,6 +789,88 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
         expect(tester.takeException(), isNull);
       }
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'pre-stages castable network candidate past LocalFilePlaybackSource, keeps top bar visible during picker/casting, and updates CastPlaceholder progress',
+    (tester) async {
+      await tester.pumpWidget(
+        buildHarness(
+          initialEpisode: ep1,
+          overrideCandidatesForInitial: const [
+            LocalFilePlaybackSource('/tmp/ep1.mp4'),
+            XifanPlaybackSource(url: 'https://cdn.example.com/ep1.m3u8'),
+          ],
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Local player opens local file, while AirPlay pre-stages the castable network candidate!
+      expect(castChannel.preparedUrls, ['https://cdn.example.com/ep1.m3u8']);
+
+      // Opening the native AirPlay picker prevents the 3s auto-hide timer from hiding PlayerTopBar.
+      castChannel.controller.add(
+        const CastEvent(type: CastEventType.pickerOpened),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+
+      // Selecting an AirPlay device activates casting with the network URL (not /tmp/ep1.mp4)
+      // and keeps PlayerTopBar visible past 3s so user can disconnect anytime.
+      castChannel.controller.add(
+        const CastEvent(type: CastEventType.pickerClosed),
+      );
+      castChannel.controller.add(
+        const CastEvent(type: CastEventType.activated, deviceName: '客厅电视'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(castChannel.startedUrls, ['https://cdn.example.com/ep1.m3u8']);
+      expect(find.text('正在投屏到 客厅电视'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+
+      // Native progress event updates CastPlaceholder time label and play/pause icon.
+      castChannel.controller.add(
+        const CastEvent(
+          type: CastEventType.progress,
+          positionMs: 125000,
+          durationMs: 1450000,
+          isPlaying: false,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 20));
+      expect(find.text('02:05 / 24:10'), findsOneWidget);
+      expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'shows unsupported-cast button and explanatory SnackBar when current source is not castable on macOS',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final unsupportedBtn = find.byKey(const Key('unsupported-cast-button'));
+      expect(unsupportedBtn, findsOneWidget);
+
+      await tester.tap(unsupportedBtn);
+      await tester.pump();
+      expect(find.textContaining('不支持直接 AirPlay 投屏'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

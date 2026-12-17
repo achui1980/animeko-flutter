@@ -24,16 +24,24 @@ class PlayerTopBar extends StatelessWidget {
     required this.onBack,
     required this.onScreenshot,
     required this.castButtonVisible,
+    this.onUnsupportedCastTap,
   });
 
   final String title;
   final VoidCallback onBack;
   final VoidCallback onScreenshot;
 
-  /// Whether the current playback candidate is cast-eligible (see
-  /// `isCastable` in `lib/domain/play/cast_eligibility.dart`). The
-  /// AirPlay button is fully hidden, not grayed out, when false.
+  /// Whether a cast-eligible playback candidate is available and the native
+  /// `AVRoutePickerView` overlay should be shown (see `selectCastableSource`
+  /// in `lib/domain/play/cast_eligibility.dart`).
   final bool castButtonVisible;
+
+  /// Optional callback shown as a dimmed AirPlay button when
+  /// [castButtonVisible] is `false` on macOS because the current source
+  /// (e.g. Anime1 cookie stream or Mikan BT) does not support direct AirPlay
+  /// URL casting, so tapping explains how to switch sources instead of
+  /// making the cast entry disappear without explanation.
+  final VoidCallback? onUnsupportedCastTap;
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +65,19 @@ class PlayerTopBar extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
-            AirPlayButton(visible: castButtonVisible),
+            Stack(
+              alignment: Alignment.center,
+              children: [
+                AirPlayButton(visible: castButtonVisible),
+                if (!castButtonVisible && onUnsupportedCastTap != null)
+                  IconButton(
+                    key: const Key('unsupported-cast-button'),
+                    icon: const Icon(Icons.airplay, color: Colors.white38),
+                    tooltip: '当前片源不支持直接投屏',
+                    onPressed: onUnsupportedCastTap,
+                  ),
+              ],
+            ),
             IconButton(
               icon: const Icon(Icons.camera_alt, color: Colors.white),
               tooltip: '截图',

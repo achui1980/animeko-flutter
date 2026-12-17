@@ -110,4 +110,56 @@ void main() {
       );
     });
   });
+
+  group('selectCastableSource', () {
+    test('returns preferred candidate when it is castable', () {
+      const first = XifanPlaybackSource(url: 'https://example.com/line1.m3u8');
+      const second = XifanPlaybackSource(url: 'https://example.com/line2.m3u8');
+      expect(
+        selectCastableSource(
+          const [first, second],
+          preferredIndex: 1,
+          isMacOS: () => true,
+        ),
+        same(second),
+      );
+    });
+
+    test(
+      'falls back to first castable network candidate when preferred candidate is a local downloaded file',
+      () {
+        const local = LocalFilePlaybackSource('/tmp/downloaded.mp4');
+        const remote = XifanPlaybackSource(url: 'https://example.com/ep1.m3u8');
+        expect(
+          selectCastableSource(
+            const [local, remote],
+            preferredIndex: 0,
+            isMacOS: () => true,
+          ),
+          same(remote),
+        );
+      },
+    );
+
+    test('returns null when no candidate is castable or not on macOS', () {
+      const local = LocalFilePlaybackSource('/tmp/downloaded.mp4');
+      const anime1 = Anime1PlaybackSource(url: 'https://example.com/ep1.mp4');
+      expect(
+        selectCastableSource(
+          const [local, anime1],
+          preferredIndex: 0,
+          isMacOS: () => true,
+        ),
+        isNull,
+      );
+      expect(
+        selectCastableSource(
+          const [XifanPlaybackSource(url: 'https://example.com/ep1.m3u8')],
+          preferredIndex: 0,
+          isMacOS: () => false,
+        ),
+        isNull,
+      );
+    });
+  });
 }

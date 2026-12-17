@@ -1,8 +1,14 @@
-/// Which kind of native cast lifecycle event fired. Mirrors the three
-/// cases the `AirPlayCastEngine` native side emits over the
-/// `animeko/airplay_cast_events` `EventChannel` (see
-/// `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §4-5).
-enum CastEventType { activated, deactivated, failed }
+/// Which kind of native cast lifecycle event fired. Mirrors the cases the
+/// `AirPlayCastEngine` and `AirPlayButtonOverlay` native side emit over the
+/// `animeko/airplay_cast_events` `EventChannel`.
+enum CastEventType {
+  activated,
+  deactivated,
+  failed,
+  progress,
+  pickerOpened,
+  pickerClosed,
+}
 
 /// One event from the native AirPlay cast engine.
 class CastEvent {
@@ -11,6 +17,9 @@ class CastEvent {
     this.deviceName,
     this.lastPositionMs,
     this.reason,
+    this.positionMs,
+    this.durationMs,
+    this.isPlaying,
   });
 
   final CastEventType type;
@@ -28,6 +37,18 @@ class CastEvent {
   /// Populated only when [type] is [CastEventType.failed]. A
   /// human-readable description of the native playback failure.
   final String? reason;
+
+  /// Populated when [type] is [CastEventType.progress]: current playback
+  /// position of the cast `AVPlayer` in milliseconds.
+  final int? positionMs;
+
+  /// Populated when [type] is [CastEventType.progress]: total duration of
+  /// the cast `AVPlayerItem` in milliseconds (`0` while indeterminate).
+  final int? durationMs;
+
+  /// Populated when [type] is [CastEventType.progress]: whether the cast
+  /// `AVPlayer` is actively playing (`timeControlStatus == .playing`).
+  final bool? isPlaying;
 
   /// Parses the raw map payload delivered by the `EventChannel`.
   ///
@@ -61,6 +82,9 @@ class CastEvent {
       deviceName: map['deviceName'] as String?,
       lastPositionMs: map['lastPositionMs'] as int?,
       reason: map['reason'] as String?,
+      positionMs: map['positionMs'] as int?,
+      durationMs: map['durationMs'] as int?,
+      isPlaying: map['isPlaying'] as bool?,
     );
   }
 }

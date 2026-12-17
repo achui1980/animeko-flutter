@@ -36,14 +36,33 @@ class CastController extends _$CastController {
         state = CastState(
           status: CastStatus.casting,
           deviceName: event.deviceName,
+          positionMs: state.positionMs,
+          durationMs: state.durationMs,
+          isPlaying: true,
+          isRoutePickerOpen: state.isRoutePickerOpen,
         );
       case CastEventType.deactivated:
-        state = CastState.idle(lastKnownPositionMs: event.lastPositionMs);
+        state = CastState.idle(
+          lastKnownPositionMs: event.lastPositionMs,
+          isRoutePickerOpen: state.isRoutePickerOpen,
+        );
       case CastEventType.failed:
         state = CastState(
           status: CastStatus.failed,
           errorMessage: event.reason,
+          isRoutePickerOpen: state.isRoutePickerOpen,
         );
+      case CastEventType.progress:
+        if (state.status != CastStatus.casting) return;
+        state = state.copyWith(
+          positionMs: event.positionMs ?? state.positionMs,
+          durationMs: event.durationMs ?? state.durationMs,
+          isPlaying: event.isPlaying ?? state.isPlaying,
+        );
+      case CastEventType.pickerOpened:
+        state = state.copyWith(isRoutePickerOpen: true);
+      case CastEventType.pickerClosed:
+        state = state.copyWith(isRoutePickerOpen: false);
     }
   }
 

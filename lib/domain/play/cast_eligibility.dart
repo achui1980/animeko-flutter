@@ -46,4 +46,29 @@ bool isCastable(
       source is DilidiliPlaybackSource;
 }
 
+/// Picks the castable source to send to AirPlay from [candidates].
+///
+/// Prefers [candidates] at [preferredIndex] when it is castable, and
+/// otherwise falls back to the first castable candidate in [candidates] (for
+/// example when `candidates[0]` is a downloaded `LocalFilePlaybackSource`
+/// prepended ahead of a castable network candidate).
+MediaPlaybackSource? selectCastableSource(
+  List<MediaPlaybackSource> candidates, {
+  int preferredIndex = 0,
+  bool Function() isMacOS = _realIsMacOS,
+}) {
+  if (candidates.isEmpty || !isMacOS()) return null;
+  if (preferredIndex >= 0 &&
+      preferredIndex < candidates.length &&
+      isCastable(candidates[preferredIndex], isMacOS: isMacOS)) {
+    return candidates[preferredIndex];
+  }
+  for (final candidate in candidates) {
+    if (isCastable(candidate, isMacOS: isMacOS)) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
 bool _realIsMacOS() => Platform.isMacOS;

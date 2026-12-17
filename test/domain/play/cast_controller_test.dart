@@ -93,5 +93,53 @@ void main() {
       expect(state.status, CastStatus.failed);
       expect(state.errorMessage, contains('missing "type" field'));
     });
+
+    test(
+      'progress events update positionMs, durationMs, and isPlaying while casting',
+      () async {
+        container.read(castControllerProvider);
+        eventController.add(
+          const CastEvent(type: CastEventType.activated, deviceName: '客厅电视'),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        eventController.add(
+          const CastEvent(
+            type: CastEventType.progress,
+            positionMs: 90000,
+            durationMs: 1440000,
+            isPlaying: false,
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final state = container.read(castControllerProvider);
+        expect(state.status, CastStatus.casting);
+        expect(state.deviceName, '客厅电视');
+        expect(state.positionMs, 90000);
+        expect(state.durationMs, 1440000);
+        expect(state.isPlaying, isFalse);
+      },
+    );
+
+    test(
+      'pickerOpened and pickerClosed events toggle isRoutePickerOpen across states',
+      () async {
+        container.read(castControllerProvider);
+        eventController.add(const CastEvent(type: CastEventType.pickerOpened));
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          container.read(castControllerProvider).isRoutePickerOpen,
+          isTrue,
+        );
+
+        eventController.add(const CastEvent(type: CastEventType.pickerClosed));
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          container.read(castControllerProvider).isRoutePickerOpen,
+          isFalse,
+        );
+      },
+    );
   });
 }

@@ -46,6 +46,31 @@ void main() {
       },
     );
 
+    test(
+      'prepareCast invokes the method channel with url and headers',
+      () async {
+        await channel.prepareCast(
+          url: 'https://example.com/prestage.m3u8',
+          headers: const {'User-Agent': 'AniMeow'},
+        );
+
+        expect(calls, hasLength(1));
+        expect(calls.single.method, 'prepareCast');
+        expect(calls.single.arguments, {
+          'url': 'https://example.com/prestage.m3u8',
+          'headers': {'User-Agent': 'AniMeow'},
+        });
+      },
+    );
+
+    test('clearPreparedCast invokes the method channel with no args', () async {
+      await channel.clearPreparedCast();
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'clearPreparedCast');
+      expect(calls.single.arguments, isNull);
+    });
+
     test('play invokes the method channel with no args', () async {
       await channel.play();
       expect(calls.single.method, 'play');

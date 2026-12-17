@@ -80,4 +80,31 @@ void main() {
 
     expect(find.byType(AirPlayButton), findsOneWidget);
   });
+
+  testWidgets(
+    'shows unsupported-cast hint button when castButtonVisible is false and callback provided',
+    (tester) async {
+      var tapped = false;
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: PlayerTopBar(
+                title: '测试标题',
+                onBack: () {},
+                onScreenshot: () {},
+                castButtonVisible: false,
+                onUnsupportedCastTap: () => tapped = true,
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final hintBtn = find.byKey(const Key('unsupported-cast-button'));
+      expect(hintBtn, findsOneWidget);
+      await tester.tap(hintBtn);
+      expect(tapped, isTrue);
+    },
+  );
 }
