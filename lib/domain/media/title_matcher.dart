@@ -2,373 +2,1639 @@
 import 'media_source.dart';
 
 /// Minimum similarity score (see [_bestSimilarity]) for a candidate to be
-/// considered a match. This is an initial guess, not tuned against real
-/// site data -- adjust during manual verification if it produces too
-/// many false positives/negatives (see design doc "测试策略").
+/// considered a match.
 const matchThreshold = 0.6;
 
 /// Picks the best-matching candidate for [subjectName] out of
 /// [candidates], or `null` if none scores at or above [matchThreshold].
 /// Pure function, directly testable with no mocking. Generic over any
-/// concrete [MediaCandidate] subtype so both anime1.me and 稀饭动漫 (and
-/// any future source) share this exact same logic.
-///
-/// Before scoring, candidates whose *series identity* conflicts with
-/// [subjectName]'s are discarded outright (see [_SeriesIdentity]).
-/// Similarity alone cannot tell "第四季 夺还篇" from "第四季 丧失篇" --
-/// those differ by two characters out of nineteen, so every scoring
-/// function rates them as a near-perfect match, and a site that carries
-/// only the other cour would otherwise serve the wrong episodes.
+/// concrete [MediaCandidate] subtype so all sources share the same logic.
 T? matchBest<T extends MediaCandidate>(List<T> candidates, String subjectName) {
-  final normalizedTarget = _normalize(subjectName);
-  final targetIdentity = _SeriesIdentity.parse(normalizedTarget);
+  return matchBestAcrossQueries(candidates, [subjectName]);
+}
+
+/// Picks the candidate from [candidates] that achieves the highest match
+/// score across any non-empty title in [targetTitles] (e.g. primary Chinese
+/// title, original Japanese title, and aliases), or `null` if none reaches
+/// [matchThreshold].
+T? matchBestAcrossQueries<T extends MediaCandidate>(
+  List<T> candidates,
+  List<String> targetTitles,
+) {
+  if (candidates.isEmpty || targetTitles.isEmpty) return null;
+
+  final targets = <({String normalized, _SeriesIdentity identity})>[];
+  for (final raw in targetTitles) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) continue;
+    final normalized = _normalize(trimmed);
+    if (normalized.isEmpty) continue;
+    targets.add((
+      normalized: normalized,
+      identity: _SeriesIdentity.parse(normalized),
+    ));
+  }
+  if (targets.isEmpty) return null;
+
   T? best;
   var bestScore = 0.0;
   for (final candidate in candidates) {
     final normalizedCandidate = _normalize(candidate.title);
-    if (targetIdentity.conflictsWith(
-      _SeriesIdentity.parse(normalizedCandidate),
-    )) {
-      continue;
+    if (normalizedCandidate.isEmpty) continue;
+    final candidateIdentity = _SeriesIdentity.parse(normalizedCandidate);
+
+    var candidateBest = 0.0;
+    for (final target in targets) {
+      if (target.identity.conflictsWith(candidateIdentity)) {
+        continue;
+      }
+      final score =
+          _bestSimilarity(normalizedCandidate, target.normalized) *
+          target.identity.scoreMultiplierWith(candidateIdentity);
+      if (score > candidateBest) {
+        candidateBest = score;
+      }
     }
-    final score = _bestSimilarity(normalizedCandidate, normalizedTarget);
-    if (score > bestScore) {
-      bestScore = score;
+
+    if (candidateBest > bestScore) {
+      bestScore = candidateBest;
       best = candidate;
     }
   }
   return bestScore >= matchThreshold ? best : null;
 }
 
-/// Which entry of a series a title refers to: its season number and any
-/// story-arc ("cour") markers. Used purely as a veto in [matchBest] --
-/// two titles with conflicting identities are never the same entry, no
-/// matter how similar their strings are.
+/// Which entry of a series a title refers to: its season number, optional
+/// split-cour part number, and any story-arc ("cour") markers.
 class _SeriesIdentity {
-  const _SeriesIdentity({required this.season, required this.arcs});
+  const _SeriesIdentity({
+    required this.season,
+    required this.part,
+    required this.arcs,
+  });
 
   /// Season number, defaulting to 1 when the title carries no season
   /// marker at all: a bare base title *is* the first season, which is
   /// what makes "葬送的芙莉蓮" vs "葬送的芙莉蓮 第二季" a conflict.
   final int season;
 
-  /// Story-arc names stripped of their trailing 篇, e.g. `{'夺還'}` for
-  /// "第四季 夺還篇". Empty when the title names no arc.
+  /// Split-cour part number (`Part 2`, `後半`, `第2クール` -> `2`), or `null`
+  /// when the title carries no explicit part marker.
+  final int? part;
+
+  /// Story-arc names stripped of their trailing 篇, e.g. `{'奪還'}` for
+  /// "第四季 奪還篇". Empty when the title names no arc.
   final Set<String> arcs;
 
   static _SeriesIdentity parse(String normalized) => _SeriesIdentity(
     season: _parseSeason(normalized),
+    part: _parsePart(normalized),
     arcs: _arcPattern.allMatches(normalized).map((m) => m.group(1)!).toSet(),
   );
 
-  /// Conflicts when the seasons differ, or when both sides name arcs and
-  /// share none of them. A one-sided arc marker is deliberately *not* a
-  /// conflict: sources routinely omit an arc name the Bangumi title
-  /// carries (and vice versa), and dropping those candidates would lose
-  /// real matches -- the cost is that "葬送的芙莉蓮 特別篇" still
-  /// competes for "葬送的芙莉蓮".
+  /// Conflicts when seasons differ, when split-cour parts conflict (either
+  /// both specify different parts, or this target has no part marker while
+  /// [other] explicitly specifies Part 2+), or when both sides name arcs
+  /// and share none of them.
   bool conflictsWith(_SeriesIdentity other) {
     if (season != other.season) return true;
+    if (part != null && other.part != null && part != other.part) return true;
+    if (part == null && other.part != null && other.part! >= 2) return true;
     if (arcs.isEmpty || other.arcs.isEmpty) return false;
     return arcs.intersection(other.arcs).isEmpty;
   }
+
+  /// Soft multiplier when `this` is the target query and [candidate] does
+  /// not hard-conflict: if the target asks for Part 2+ (`间谍过家家 Part 2`)
+  /// and a candidate has no part marker (`间谍过家家`, e.g. a site merging
+  /// both cours into one entry), slightly down-weight it so an explicit
+  /// Part 2 / 後半 entry always wins when available.
+  double scoreMultiplierWith(_SeriesIdentity candidate) {
+    if (part != null && part! >= 2 && candidate.part == null) {
+      return 0.85;
+    }
+    return 1.0;
+  }
 }
 
-/// Season markers this recognizes: "第4季"/"第四期"/"第2部",
-/// "season2" and "2ndseason" (whitespace is already stripped by
-/// [_normalize]).
-///
-/// Bare trailing numerals ("... 2") and Roman numerals ("... Ⅱ") are
-/// deliberately *not* recognized: a trailing digit is often part of the
-/// name itself ("Fate/Zero 2" style), and treating it as a season would
-/// produce false vetoes -- the failure mode this whole veto exists to
-/// prevent, just in the other direction.
+/// Canonical season marker emitted by [_normalize]. Also recognizes raw
+/// markers as a defensive fallback.
 final RegExp _seasonPattern = RegExp(
-  r'第([0-9一二三四五六七八九十]{1,3})[季期部]'
+  r'第([0-9一二三四五六七八九十零〇壹貳兩參肆伍陸柒捌玖拾]{1,3})[季期部]'
   r'|season([0-9]{1,2})'
   r'|([0-9]{1,2})(?:st|nd|rd|th)season',
 );
 
-const _chineseNumerals = <String, int>{
+final RegExp _partPattern = RegExp(r'part([1-9][0-9]?)');
+
+const _chineseDigits = <String, int>{
+  '零': 0,
+  '〇': 0,
   '一': 1,
+  '壹': 1,
   '二': 2,
+  '貳': 2,
+  '兩': 2,
   '三': 3,
+  '參': 3,
   '四': 4,
+  '肆': 4,
   '五': 5,
+  '伍': 5,
   '六': 6,
+  '陸': 6,
   '七': 7,
+  '柒': 7,
   '八': 8,
+  '捌': 8,
   '九': 9,
-  '十': 10,
+  '玖': 9,
 };
+
+int? _parseNumberToken(String raw) {
+  final arabic = int.tryParse(raw);
+  if (arabic != null) return arabic;
+  if (raw.isEmpty) return null;
+  if (raw == '十' || raw == '拾') return 10;
+  if (raw.length == 1) return _chineseDigits[raw];
+
+  final tenIndex = raw.indexOf(RegExp(r'[十拾]'));
+  if (tenIndex >= 0) {
+    final tens = tenIndex == 0 ? 1 : (_chineseDigits[raw[0]] ?? 1);
+    final ones = tenIndex + 1 < raw.length
+        ? (_chineseDigits[raw.substring(tenIndex + 1)] ?? 0)
+        : 0;
+    return tens * 10 + ones;
+  }
+
+  var value = 0;
+  for (final ch in raw.split('')) {
+    final digit = _chineseDigits[ch];
+    if (digit == null) return null;
+    value = value * 10 + digit;
+  }
+  return value;
+}
 
 int _parseSeason(String normalized) {
   final match = _seasonPattern.firstMatch(normalized);
   if (match == null) return 1;
   final raw = match.group(1) ?? match.group(2) ?? match.group(3)!;
-  final arabic = int.tryParse(raw);
-  if (arabic != null) return arabic;
-  if (raw.length == 1) return _chineseNumerals[raw] ?? 1;
-  // "十一".."十九"
-  if (raw.startsWith('十')) {
-    return 10 + (_chineseNumerals[raw.substring(1, 2)] ?? 0);
-  }
-  return _chineseNumerals[raw.substring(0, 1)] ?? 1;
+  final parsed = _parseNumberToken(raw);
+  return (parsed != null && parsed > 0) ? parsed : 1;
+}
+
+int? _parsePart(String normalized) {
+  final match = _partPattern.firstMatch(normalized);
+  if (match == null) return null;
+  return int.tryParse(match.group(1)!);
 }
 
 /// A story-arc name: up to four CJK characters followed by 篇, stopping
-/// at 季/期/部 so that "第四季夺還篇" yields "夺還" rather than "四季夺還".
+/// at 季/期/部 so that "第4季奪還篇" yields "奪還".
 final RegExp _arcPattern = RegExp(r'((?:(?![季期部])[\u4e00-\u9fa5]){1,4})篇');
 
-/// A small, deliberately non-exhaustive map of common Simplified Chinese
-/// characters to their Traditional Chinese counterpart. Bangumi titles
-/// are often Simplified while some sources' titles (e.g. anime1.me) are
-/// Traditional (see e.g. "恶女不才..." vs. "我是不才惡女"); without this,
-/// such pairs never share any characters and always score 0.
-///
-/// This is *not* a full canonical Simplified/Traditional conversion
-/// table (those run into the thousands of entries and hand-transcribing
-/// one from memory risks silent inaccuracies) -- it only covers a
-/// modest set of very common characters likely to appear in anime
-/// titles. Characters not in this map (in either direction) pass
-/// through unchanged, so this can only ever help a match, never hurt
-/// one that already worked.
+const String _cjkNumChars = r'0-9一二三四五六七八九十零〇壹貳兩參肆伍陸柒捌玖拾';
+
+final RegExp _explicitPartExpr = RegExp(
+  r'(?<![a-z0-9])part\.?\s*0*([1-9][0-9]?)(?![0-9])'
+  '|第\\s*([$_cjkNumChars]{1,2})\\s*(?:クール|cour|部分)'
+  r'|(?<![0-9])0*([1-9][0-9]?)\s*クール目?',
+);
+
+final RegExp _firstHalfExpr = RegExp(r'(?:前半|上半)(?:部分|篇)?');
+final RegExp _secondHalfExpr = RegExp(r'(?:後半|下半)(?:部分|篇)?');
+
+final RegExp _explicitSeasonExpr = RegExp(
+  '第\\s*([$_cjkNumChars]{1,3})\\s*[季期]'
+  '|第\\s*([$_cjkNumChars]{1,3})\\s*部(?!分)'
+  r'|(?<![a-z0-9])season\s*0*([1-9][0-9]?)(?![0-9])'
+  r'|(?<![a-z0-9])0*([1-9][0-9]?)\s*(?:st|nd|rd|th)\s*season(?![a-z0-9])'
+  r'|(?<![a-z0-9])s0*([1-9][0-9]?)(?![a-z0-9])',
+);
+
+/// High-frequency Simplified Chinese (plus common Japanese Shinjitai / CJK
+/// variant) to Traditional Chinese character mappings for anime titles
+/// (400+ pairs).
 const _simplifiedToTraditional = <String, String>{
-  '国': '國',
-  '这': '這',
-  '时': '時',
-  '后': '後',
-  '会': '會',
-  '经': '經',
-  '还': '還',
-  '没': '沒',
+  '万': '萬',
+  '与': '與',
+  '专': '專',
+  '业': '業',
+  '东': '東',
+  '丝': '絲',
+  '丢': '丟',
+  '两': '兩',
+  '严': '嚴',
+  '丧': '喪',
+  '个': '個',
+  '丰': '豐',
+  '临': '臨',
+  '为': '為',
+  '丽': '麗',
+  '举': '舉',
   '么': '麼',
-  '着': '著',
-  '许': '許',
   '义': '義',
-  '动': '動',
-  '汉': '漢',
-  '机': '機',
-  '开': '開',
-  '关': '關',
-  '门': '門',
-  '习': '習',
-  '书': '書',
-  '学': '學',
-  '觉': '覺',
-  '爱': '愛',
-  '亲': '親',
-  '见': '見',
-  '闻': '聞',
-  '语': '語',
-  '话': '話',
-  '气': '氣',
-  '风': '風',
-  '飞': '飛',
-  '坏': '壞',
-  '怀': '懷',
-  '恶': '惡',
-  '说': '說',
-  '读': '讀',
-  '写': '寫',
-  '让': '讓',
-  '应': '應',
-  '该': '該',
-  '战': '戰',
-  '师': '師',
-  '问': '問',
+  '乌': '烏',
   '乐': '樂',
-  '过': '過',
-  '连': '連',
-  '选': '選',
-  '择': '擇',
-  '现': '現',
-  '实': '實',
+  '乔': '喬',
+  '习': '習',
+  '乡': '鄉',
+  '书': '書',
+  '买': '買',
+  '乱': '亂',
+  '争': '爭',
+  '云': '雲',
+  '亚': '亞',
+  '产': '產',
+  '亲': '親',
+  '亿': '億',
+  '仅': '僅',
+  '从': '從',
+  '仓': '倉',
+  '们': '們',
+  '伟': '偉',
+  '传': '傳',
+  '伤': '傷',
+  '伦': '倫',
+  '伪': '偽',
+  '体': '體',
+  '余': '餘',
+  '侠': '俠',
+  '侣': '侶',
+  '侦': '偵',
+  '侧': '側',
+  '俩': '倆',
+  '债': '債',
+  '倾': '傾',
+  '偿': '償',
+  '储': '儲',
+  '儿': '兒',
+  '党': '黨',
+  '兑': '兌',
+  '兰': '蘭',
+  '关': '關',
+  '兴': '興',
+  '养': '養',
+  '兽': '獸',
+  '内': '內',
+  '冈': '岡',
+  '册': '冊',
+  '军': '軍',
+  '农': '農',
+  '冢': '塚',
+  '冲': '衝',
+  '决': '決',
+  '况': '況',
+  '冻': '凍',
+  '净': '淨',
+  '凄': '淒',
+  '准': '準',
+  '凉': '涼',
+  '减': '減',
+  '凑': '湊',
+  '凛': '凜',
+  '几': '幾',
+  '凤': '鳳',
+  '凭': '憑',
+  '凯': '凱',
+  '凶': '兇',
+  '击': '擊',
+  '划': '劃',
+  '刘': '劉',
+  '则': '則',
+  '刚': '剛',
+  '创': '創',
+  '删': '刪',
+  '别': '別',
+  '制': '製',
+  '刹': '剎',
+  '剂': '劑',
+  '剑': '劍',
+  '剥': '剝',
+  '剧': '劇',
+  '劝': '勸',
+  '办': '辦',
+  '务': '務',
+  '动': '動',
+  '励': '勵',
+  '劲': '勁',
+  '劳': '勞',
+  '势': '勢',
+  '勋': '勳',
+  '医': '醫',
+  '华': '華',
+  '协': '協',
+  '单': '單',
+  '卖': '賣',
+  '卢': '盧',
+  '卫': '衛',
+  '却': '卻',
+  '厂': '廠',
+  '厅': '廳',
+  '历': '歷',
+  '厉': '厲',
+  '压': '壓',
+  '厌': '厭',
+  '厕': '廁',
+  '厢': '廂',
+  '厦': '廈',
+  '厨': '廚',
+  '县': '縣',
+  '参': '參',
+  '叁': '參',
+  '双': '雙',
+  '发': '發',
+  '变': '變',
+  '叙': '敘',
+  '叠': '疊',
+  '只': '隻',
+  '后': '後',
+  '台': '臺',
+  '叶': '葉',
+  '号': '號',
+  '叹': '嘆',
+  '吓': '嚇',
+  '吕': '呂',
+  '吗': '嗎',
+  '吨': '噸',
+  '听': '聽',
+  '启': '啟',
+  '吴': '吳',
+  '呐': '吶',
+  '呕': '嘔',
+  '员': '員',
+  '呛': '嗆',
+  '呜': '嗚',
+  '周': '週',
+  '咏': '詠',
+  '咸': '鹹',
+  '响': '響',
+  '哑': '啞',
+  '哗': '嘩',
+  '哟': '喲',
+  '唤': '喚',
+  '啸': '嘯',
+  '喷': '噴',
+  '嗫': '囁',
+  '嘱': '囑',
+  '嘘': '噓',
+  '嚣': '囂',
+  '团': '團',
+  '园': '園',
+  '围': '圍',
+  '国': '國',
+  '图': '圖',
+  '圆': '圓',
+  '圣': '聖',
+  '场': '場',
+  '坏': '壞',
+  '块': '塊',
+  '坚': '堅',
+  '坛': '壇',
+  '坝': '壩',
+  '坞': '塢',
+  '坟': '墳',
+  '坠': '墜',
+  '垄': '壟',
+  '垒': '壘',
+  '垦': '墾',
+  '垫': '墊',
+  '堕': '墮',
+  '墙': '牆',
+  '壮': '壯',
+  '声': '聲',
+  '壳': '殼',
+  '壶': '壺',
   '处': '處',
   '备': '備',
-  '决': '決',
-  '剧': '劇',
-  '观': '觀',
-  '欢': '歡',
-  '声': '聲',
+  '复': '復',
+  '够': '夠',
+  '头': '頭',
+  '夸': '誇',
+  '夹': '夾',
+  '夺': '奪',
+  '奋': '奮',
+  '奖': '獎',
+  '奥': '奧',
+  '妆': '妝',
+  '妇': '婦',
+  '妈': '媽',
+  '妩': '嫵',
+  '娅': '婭',
+  '娇': '嬌',
+  '娱': '娛',
+  '娴': '嫻',
+  '孙': '孫',
+  '学': '學',
+  '孪': '孿',
+  '宁': '寧',
+  '宝': '寶',
+  '实': '實',
+  '宠': '寵',
+  '审': '審',
+  '宪': '憲',
+  '宫': '宮',
+  '宽': '寬',
+  '宾': '賓',
+  '寝': '寢',
   '对': '對',
+  '寻': '尋',
   '导': '導',
+  '寿': '壽',
+  '将': '將',
+  '尔': '爾',
+  '尘': '塵',
+  '尝': '嘗',
+  '尧': '堯',
+  '尸': '屍',
+  '尽': '盡',
+  '层': '層',
+  '届': '屆',
+  '屉': '屜',
+  '属': '屬',
+  '屡': '屢',
+  '屿': '嶼',
+  '岁': '歲',
+  '岂': '豈',
+  '岗': '崗',
+  '岚': '嵐',
+  '岛': '島',
+  '岭': '嶺',
+  '岳': '嶽',
+  '峡': '峽',
+  '峦': '巒',
+  '崭': '嶄',
+  '巅': '巔',
+  '币': '幣',
+  '帅': '帥',
+  '师': '師',
+  '帐': '帳',
+  '帘': '簾',
+  '帜': '幟',
   '带': '帶',
+  '帧': '幀',
+  '帮': '幫',
+  '幂': '冪',
+  '干': '幹',
+  '并': '並',
+  '广': '廣',
+  '庄': '莊',
+  '庆': '慶',
+  '庐': '廬',
+  '库': '庫',
+  '应': '應',
+  '庙': '廟',
+  '庞': '龐',
+  '废': '廢',
+  '开': '開',
+  '异': '異',
+  '弃': '棄',
+  '弑': '弒',
   '张': '張',
+  '弥': '彌',
+  '弯': '彎',
+  '弹': '彈',
   '强': '強',
+  '归': '歸',
+  '当': '當',
+  '录': '錄',
+  '彦': '彥',
+  '彻': '徹',
+  '径': '徑',
+  '御': '禦',
+  '忆': '憶',
+  '忧': '憂',
+  '怀': '懷',
+  '态': '態',
+  '怂': '慫',
+  '怜': '憐',
+  '总': '總',
+  '恋': '戀',
+  '恳': '懇',
+  '恶': '惡',
+  '恼': '惱',
+  '悦': '悅',
+  '悬': '懸',
+  '悯': '憫',
+  '惊': '驚',
+  '惧': '懼',
+  '惨': '慘',
+  '惩': '懲',
+  '惫': '憊',
+  '惭': '慚',
+  '惯': '慣',
+  '愤': '憤',
+  '愿': '願',
+  '慑': '懾',
+  '懒': '懶',
+  '戏': '戲',
+  '战': '戰',
+  '户': '戶',
+  '执': '執',
+  '扩': '擴',
+  '扫': '掃',
+  '扬': '揚',
+  '护': '護',
+  '报': '報',
+  '担': '擔',
+  '拟': '擬',
+  '拢': '攏',
+  '拣': '揀',
+  '拥': '擁',
+  '拦': '攔',
+  '拧': '擰',
+  '拨': '撥',
+  '择': '擇',
+  '挂': '掛',
+  '挚': '摯',
+  '挛': '攣',
+  '挟': '挾',
+  '挠': '撓',
+  '挡': '擋',
+  '挣': '掙',
+  '挤': '擠',
+  '挥': '揮',
+  '捞': '撈',
+  '损': '損',
+  '捡': '撿',
+  '换': '換',
+  '捣': '搗',
+  '据': '據',
+  '掳': '擄',
+  '掷': '擲',
+  '掺': '摻',
+  '揽': '攬',
+  '搀': '攙',
+  '搁': '擱',
+  '搂': '摟',
+  '搅': '攪',
+  '携': '攜',
+  '摄': '攝',
+  '摆': '擺',
+  '摇': '搖',
+  '摊': '攤',
+  '撑': '撐',
+  '撷': '擷',
+  '攒': '攢',
+  '敌': '敵',
+  '敛': '斂',
+  '数': '數',
+  '斋': '齋',
+  '斗': '鬥',
+  '斩': '斬',
+  '断': '斷',
   '无': '無',
+  '旧': '舊',
+  '时': '時',
+  '旷': '曠',
+  '显': '顯',
+  '晋': '晉',
+  '晒': '曬',
+  '晓': '曉',
+  '晕': '暈',
+  '晖': '暉',
+  '暂': '暫',
+  '暧': '曖',
+  '术': '術',
+  '朴': '樸',
+  '机': '機',
+  '杀': '殺',
+  '杂': '雜',
+  '权': '權',
+  '杆': '桿',
+  '条': '條',
   '来': '來',
+  '杨': '楊',
+  '杰': '傑',
+  '极': '極',
+  '构': '構',
+  '枪': '槍',
+  '枫': '楓',
+  '枭': '梟',
+  '柜': '櫃',
+  '柠': '檸',
+  '栅': '柵',
+  '标': '標',
+  '栈': '棧',
+  '栋': '棟',
+  '栏': '欄',
+  '树': '樹',
+  '栖': '棲',
   '样': '樣',
-  '点': '點',
+  '档': '檔',
+  '桥': '橋',
+  '桦': '樺',
+  '桨': '槳',
+  '桩': '樁',
+  '梦': '夢',
+  '检': '檢',
+  '樱': '櫻',
+  '欢': '歡',
+  '歼': '殲',
+  '残': '殘',
+  '殒': '殞',
+  '殓': '殮',
+  '殡': '殯',
+  '殴': '毆',
+  '毁': '毀',
+  '毕': '畢',
+  '毡': '氈',
+  '气': '氣',
+  '氢': '氫',
+  '汇': '匯',
+  '汉': '漢',
+  '汤': '湯',
+  '汹': '洶',
+  '沈': '瀋',
+  '没': '沒',
+  '沟': '溝',
+  '沦': '淪',
+  '沧': '滄',
+  '沪': '滬',
+  '泪': '淚',
+  '泽': '澤',
+  '洁': '潔',
+  '洒': '灑',
+  '洼': '窪',
+  '浅': '淺',
+  '浆': '漿',
+  '浇': '澆',
+  '浊': '濁',
+  '测': '測',
+  '济': '濟',
+  '浏': '瀏',
+  '浑': '渾',
+  '浓': '濃',
+  '涛': '濤',
+  '涝': '澇',
+  '涟': '漣',
+  '涡': '渦',
+  '涣': '渙',
+  '涤': '滌',
+  '润': '潤',
+  '涧': '澗',
+  '涨': '漲',
+  '涩': '澀',
+  '渊': '淵',
+  '渐': '漸',
+  '渔': '漁',
+  '渗': '滲',
+  '温': '溫',
+  '游': '遊',
+  '湾': '灣',
+  '湿': '濕',
+  '溃': '潰',
+  '溅': '濺',
   '满': '滿',
+  '滥': '濫',
+  '滨': '濱',
+  '滩': '灘',
+  '滚': '滾',
+  '漓': '灕',
+  '潜': '潛',
+  '澜': '瀾',
+  '濒': '瀕',
   '灭': '滅',
+  '灯': '燈',
   '灵': '靈',
-  '产': '產',
+  '灶': '竈',
+  '灾': '災',
+  '灿': '燦',
+  '炉': '爐',
+  '炖': '燉',
+  '炜': '煒',
+  '炮': '砲',
+  '烁': '爍',
+  '烂': '爛',
+  '烛': '燭',
+  '烟': '煙',
+  '烦': '煩',
+  '烧': '燒',
+  '烨': '燁',
+  '烩': '燴',
+  '烫': '燙',
+  '烬': '燼',
+  '热': '熱',
+  '焕': '煥',
+  '焖': '燜',
+  '炼': '煉',
+  '爱': '愛',
+  '爷': '爺',
+  '牵': '牽',
+  '牺': '犧',
+  '犊': '犢',
+  '状': '狀',
+  '犹': '猶',
+  '狞': '獰',
+  '独': '獨',
+  '狭': '狹',
+  '狮': '獅',
+  '狰': '猙',
+  '狱': '獄',
+  '猎': '獵',
+  '猪': '豬',
+  '猫': '貓',
+  '献': '獻',
+  '獭': '獺',
+  '玛': '瑪',
+  '环': '環',
+  '现': '現',
+  '琐': '瑣',
+  '瑶': '瑤',
+  '瓮': '甕',
   '电': '電',
+  '画': '畫',
+  '畅': '暢',
+  '畴': '疇',
+  '疗': '療',
+  '疟': '瘧',
+  '疡': '瘍',
+  '疮': '瘡',
+  '疯': '瘋',
+  '痉': '痙',
+  '痒': '癢',
+  '痴': '癡',
+  '痹': '痺',
+  '瘾': '癮',
+  '癫': '癲',
+  '皑': '皚',
+  '皱': '皺',
+  '盏': '盞',
+  '盐': '鹽',
+  '监': '監',
+  '盗': '盜',
+  '盘': '盤',
+  '眯': '瞇',
+  '众': '眾',
+  '着': '著',
+  '睁': '睜',
+  '睐': '睞',
+  '瞒': '瞞',
+  '矫': '矯',
+  '矶': '磯',
+  '矿': '礦',
+  '码': '碼',
+  '砖': '磚',
+  '砚': '硯',
+  '砺': '礪',
+  '砾': '礫',
+  '础': '礎',
+  '硅': '矽',
+  '硕': '碩',
+  '确': '確',
+  '碍': '礙',
+  '碱': '鹼',
+  '礼': '禮',
+  '祢': '禰',
+  '祯': '禎',
+  '祷': '禱',
+  '祸': '禍',
+  '禄': '祿',
+  '禅': '禪',
+  '离': '離',
+  '秃': '禿',
   '种': '種',
+  '积': '積',
+  '称': '稱',
+  '秽': '穢',
+  '税': '稅',
+  '稳': '穩',
+  '谷': '穀',
+  '穷': '窮',
+  '窃': '竊',
+  '窍': '竅',
+  '窑': '窯',
+  '窜': '竄',
+  '窝': '窩',
+  '窥': '窺',
+  '窦': '竇',
+  '竖': '豎',
+  '竞': '競',
+  '笃': '篤',
+  '笔': '筆',
+  '笺': '箋',
+  '笼': '籠',
+  '筑': '築',
+  '筛': '篩',
+  '筝': '箏',
+  '筹': '籌',
+  '签': '籤',
+  '简': '簡',
+  '箩': '籮',
+  '箫': '簫',
+  '篮': '籃',
+  '篱': '籬',
+  '籁': '籟',
   '类': '類',
+  '粤': '粵',
+  '粪': '糞',
+  '粮': '糧',
+  '系': '係',
+  '紧': '緊',
+  '红': '紅',
+  '约': '約',
+  '级': '級',
+  '纤': '纖',
+  '纬': '緯',
+  '纭': '紜',
+  '纳': '納',
+  '纵': '縱',
+  '纶': '綸',
+  '纷': '紛',
+  '纸': '紙',
+  '纹': '紋',
+  '纺': '紡',
+  '纽': '紐',
+  '线': '線',
+  '练': '練',
+  '绅': '紳',
+  '细': '細',
+  '绊': '絆',
+  '绍': '紹',
+  '绎': '繹',
+  '给': '給',
+  '绒': '絨',
+  '绘': '繪',
+  '绝': '絕',
+  '绞': '絞',
+  '络': '絡',
+  '绚': '絢',
+  '绑': '綁',
+  '结': '結',
+  '绕': '繞',
+  '绣': '繡',
+  '继': '繼',
+  '绩': '績',
+  '绪': '緒',
+  '续': '續',
+  '绰': '綽',
+  '绳': '繩',
+  '绵': '綿',
+  '绷': '繃',
+  '绸': '綢',
+  '绽': '綻',
+  '缀': '綴',
+  '缔': '締',
+  '编': '編',
+  '缘': '緣',
+  '缚': '縛',
+  '缝': '縫',
+  '缠': '纏',
+  '缤': '繽',
+  '缥': '縹',
+  '缨': '纓',
+  '缩': '縮',
+  '缭': '繚',
+  '缴': '繳',
+  '罂': '罌',
+  '罗': '羅',
+  '罚': '罰',
+  '罢': '罷',
+  '羁': '羈',
+  '羡': '羨',
+  '翘': '翹',
+  '闻': '聞',
+  '联': '聯',
+  '聪': '聰',
+  '肃': '肅',
+  '肠': '腸',
+  '肤': '膚',
+  '肮': '骯',
+  '胁': '脅',
+  '胆': '膽',
+  '胜': '勝',
+  '胡': '鬍',
+  '胶': '膠',
+  '脉': '脈',
+  '脏': '臟',
+  '脐': '臍',
+  '脑': '腦',
+  '脓': '膿',
+  '脚': '腳',
+  '脱': '脫',
+  '脸': '臉',
+  '腊': '臘',
+  '腻': '膩',
+  '腾': '騰',
+  '舆': '輿',
+  '舍': '捨',
+  '舰': '艦',
+  '舱': '艙',
+  '艰': '艱',
+  '艳': '艷',
+  '艺': '藝',
+  '节': '節',
+  '芦': '蘆',
+  '苍': '蒼',
+  '苏': '蘇',
+  '苹': '蘋',
+  '范': '範',
+  '茎': '莖',
+  '茧': '繭',
+  '荆': '荊',
+  '荐': '薦',
+  '荚': '莢',
+  '荡': '蕩',
+  '荣': '榮',
+  '荤': '葷',
+  '荧': '熒',
+  '荫': '蔭',
+  '药': '藥',
+  '莅': '蒞',
+  '莱': '萊',
+  '莲': '蓮',
+  '莳': '蒔',
+  '莴': '萵',
+  '莺': '鶯',
+  '萝': '蘿',
+  '萤': '螢',
+  '营': '營',
+  '萦': '縈',
+  '萧': '蕭',
+  '萨': '薩',
+  '蒋': '蔣',
+  '葱': '蔥',
+  '苇': '葦',
+  '蓝': '藍',
+  '蓟': '薊',
+  '蓦': '驀',
+  '蔷': '薔',
+  '蔼': '藹',
+  '蕰': '薀',
+  '藓': '蘚',
+  '虏': '虜',
+  '虑': '慮',
+  '虚': '虛',
+  '虫': '蟲',
+  '虽': '雖',
+  '虾': '蝦',
+  '蚀': '蝕',
+  '蚁': '蟻',
+  '蚂': '螞',
+  '蚕': '蠶',
+  '蛮': '蠻',
+  '蛰': '蟄',
+  '蜗': '蝸',
+  '蜡': '蠟',
+  '蝇': '蠅',
+  '蝉': '蟬',
+  '蝎': '蠍',
+  '补': '補',
+  '衬': '襯',
+  '袜': '襪',
+  '袭': '襲',
+  '装': '裝',
+  '裆': '襠',
+  '裤': '褲',
+  '见': '見',
+  '规': '規',
+  '觅': '覓',
+  '视': '視',
+  '览': '覽',
+  '觉': '覺',
+  '觊': '覬',
+  '觎': '覦',
+  '觐': '覲',
+  '觑': '覷',
+  '触': '觸',
+  '计': '計',
+  '订': '訂',
+  '认': '認',
+  '讨': '討',
+  '让': '讓',
+  '训': '訓',
+  '议': '議',
+  '讯': '訊',
+  '记': '記',
+  '讲': '講',
+  '讳': '諱',
+  '讶': '訝',
+  '许': '許',
+  '讹': '訛',
+  '论': '論',
+  '讼': '訟',
+  '讽': '諷',
+  '设': '設',
+  '访': '訪',
+  '诀': '訣',
+  '证': '證',
+  '评': '評',
+  '诅': '詛',
+  '识': '識',
+  '诈': '詐',
+  '诉': '訴',
+  '诊': '診',
+  '诋': '詆',
+  '词': '詞',
+  '诏': '詔',
+  '译': '譯',
+  '诒': '詒',
+  '试': '試',
+  '诗': '詩',
+  '诘': '詰',
+  '诙': '詼',
+  '诚': '誠',
+  '诛': '誅',
+  '话': '話',
+  '诞': '誕',
+  '诟': '詬',
+  '诠': '詮',
+  '诡': '詭',
+  '询': '詢',
+  '诣': '詣',
+  '诤': '諍',
+  '该': '該',
+  '详': '詳',
+  '诧': '詫',
+  '诫': '誡',
+  '诬': '誣',
+  '语': '語',
+  '诮': '誚',
+  '误': '誤',
+  '诰': '誥',
+  '诱': '誘',
+  '诲': '誨',
+  '诳': '誑',
+  '说': '說',
+  '诵': '誦',
+  '诶': '誒',
+  '请': '請',
+  '诸': '諸',
+  '诺': '諾',
+  '读': '讀',
+  '诽': '誹',
+  '课': '課',
+  '诿': '諉',
+  '谀': '諛',
+  '谁': '誰',
+  '谂': '諗',
+  '调': '調',
+  '谄': '諂',
+  '谅': '諒',
+  '谆': '諄',
+  '谈': '談',
+  '谊': '誼',
+  '谋': '謀',
+  '谌': '諶',
+  '谍': '諜',
+  '谎': '謊',
+  '谏': '諫',
+  '谐': '諧',
+  '谑': '謔',
+  '谒': '謁',
+  '谓': '謂',
+  '谔': '諤',
+  '谕': '諭',
+  '谖': '諼',
+  '谗': '讒',
+  '谘': '諮',
+  '谙': '諳',
+  '谚': '諺',
+  '谛': '諦',
+  '谜': '謎',
+  '谟': '謨',
+  '谢': '謝',
+  '谣': '謠',
+  '谤': '謗',
+  '谥': '諡',
+  '谦': '謙',
+  '谧': '謐',
+  '谨': '謹',
+  '谩': '謾',
+  '谪': '謫',
+  '谬': '謬',
+  '谭': '譚',
+  '谱': '譜',
+  '谲': '譎',
+  '谴': '譴',
+  '谵': '譫',
+  '谶': '讖',
+  '誉': '譽',
+  '贝': '貝',
+  '贞': '貞',
+  '负': '負',
+  '贡': '貢',
+  '财': '財',
+  '责': '責',
+  '贤': '賢',
+  '败': '敗',
+  '账': '賬',
+  '货': '貨',
+  '质': '質',
+  '贩': '販',
+  '贪': '貪',
+  '贫': '貧',
+  '贬': '貶',
+  '购': '購',
+  '贮': '貯',
+  '贯': '貫',
+  '贰': '貳',
+  '贱': '賤',
+  '贲': '賁',
+  '贴': '貼',
+  '贵': '貴',
+  '贷': '貸',
+  '贸': '貿',
+  '费': '費',
+  '贺': '賀',
+  '贼': '賊',
+  '贾': '賈',
+  '贿': '賄',
+  '赁': '賃',
+  '赂': '賂',
+  '赃': '贓',
+  '资': '資',
+  '赅': '賅',
+  '赆': '贐',
+  '赈': '賑',
+  '赉': '賚',
+  '赊': '賒',
+  '赋': '賦',
+  '赌': '賭',
+  '赎': '贖',
+  '赏': '賞',
+  '赐': '賜',
+  '赔': '賠',
+  '赖': '賴',
+  '赘': '贅',
+  '赚': '賺',
+  '赛': '賽',
+  '赜': '賾',
+  '赝': '贗',
+  '赞': '贊',
+  '赠': '贈',
+  '赡': '贍',
+  '赢': '贏',
+  '赵': '趙',
+  '赶': '趕',
+  '趋': '趨',
+  '跃': '躍',
+  '践': '踐',
+  '踪': '蹤',
+  '踊': '踴',
+  '踌': '躊',
+  '躯': '軀',
+  '车': '車',
+  '轧': '軋',
+  '轨': '軌',
+  '轩': '軒',
+  '转': '轉',
+  '轭': '軛',
+  '轮': '輪',
+  '软': '軟',
+  '轰': '轟',
+  '轴': '軸',
+  '轻': '輕',
+  '载': '載',
+  '轿': '轎',
+  '较': '較',
+  '辅': '輔',
+  '辆': '輛',
+  '辈': '輩',
+  '辉': '輝',
+  '辊': '輥',
+  '辋': '輞',
+  '辍': '輟',
+  '辐': '輻',
+  '辑': '輯',
+  '输': '輸',
+  '辔': '轡',
+  '辕': '轅',
+  '辖': '轄',
+  '辗': '輾',
+  '辘': '轆',
+  '辙': '轍',
+  '辞': '辭',
+  '辟': '闢',
+  '辩': '辯',
+  '辫': '辮',
+  '边': '邊',
+  '辽': '遼',
+  '达': '達',
+  '迁': '遷',
+  '过': '過',
+  '迈': '邁',
+  '运': '運',
+  '还': '還',
+  '这': '這',
+  '进': '進',
+  '远': '遠',
+  '违': '違',
+  '连': '連',
+  '迟': '遲',
+  '迩': '邇',
+  '迹': '跡',
+  '适': '適',
+  '选': '選',
+  '逊': '遜',
+  '递': '遞',
+  '逻': '邏',
+  '遗': '遺',
+  '遥': '遙',
+  '邓': '鄧',
+  '邮': '郵',
+  '邻': '鄰',
+  '郁': '鬱',
+  '郑': '鄭',
+  '酝': '醞',
+  '酿': '釀',
+  '丑': '醜',
+  '酱': '醬',
+  '采': '採',
+  '释': '釋',
+  '针': '針',
+  '钉': '釘',
+  '钓': '釣',
+  '钙': '鈣',
+  '钝': '鈍',
+  '钞': '鈔',
+  '钟': '鐘',
+  '钠': '鈉',
+  '钢': '鋼',
+  '钥': '鑰',
+  '钦': '欽',
+  '钧': '鈞',
+  '钨': '鎢',
+  '钩': '鉤',
+  '钮': '鈕',
+  '钱': '錢',
+  '钳': '鉗',
+  '钵': '缽',
+  '钻': '鑽',
+  '钾': '鉀',
+  '铁': '鐵',
+  '铃': '鈴',
+  '铅': '鉛',
+  '铆': '鉚',
+  '铜': '銅',
+  '铝': '鋁',
+  '铡': '鍘',
+  '铣': '銑',
+  '铭': '銘',
+  '铲': '鏟',
+  '银': '銀',
+  '铸': '鑄',
+  '铺': '鋪',
+  '链': '鏈',
+  '销': '銷',
+  '锁': '鎖',
+  '锄': '鋤',
+  '锅': '鍋',
+  '锈': '鏽',
+  '锋': '鋒',
+  '锌': '鋅',
+  '锐': '銳',
+  '错': '錯',
+  '锚': '錨',
+  '锡': '錫',
+  '锣': '鑼',
+  '锤': '錘',
+  '锦': '錦',
+  '锭': '錠',
+  '键': '鍵',
+  '锯': '鋸',
+  '锰': '錳',
+  '锹': '鍬',
+  '锻': '鍛',
+  '镀': '鍍',
+  '镁': '鎂',
+  '镇': '鎮',
+  '镍': '鎳',
+  '镐': '鎬',
+  '镑': '鎊',
+  '镜': '鏡',
+  '镖': '鏢',
+  '镰': '鐮',
+  '镶': '鑲',
+  '长': '長',
+  '门': '門',
+  '闪': '閃',
+  '闭': '閉',
+  '问': '問',
+  '闯': '闖',
+  '闰': '閏',
+  '闲': '閒',
+  '间': '間',
+  '闵': '閔',
+  '闷': '悶',
+  '闸': '閘',
+  '闹': '鬧',
+  '闺': '閨',
+  '阁': '閣',
+  '阀': '閥',
+  '阅': '閱',
+  '阉': '閹',
+  '阎': '閻',
+  '阐': '闡',
+  '阑': '闌',
+  '阔': '闊',
+  '阕': '闋',
+  '队': '隊',
+  '阳': '陽',
+  '阴': '陰',
+  '阵': '陣',
+  '阶': '階',
+  '际': '際',
+  '陆': '陸',
+  '陈': '陳',
+  '险': '險',
+  '陨': '隕',
+  '随': '隨',
+  '隐': '隱',
+  '隶': '隸',
+  '难': '難',
+  '雇': '僱',
+  '雏': '雛',
+  '雳': '靂',
+  '雾': '霧',
+  '霉': '黴',
+  '霭': '靄',
+  '靓': '靚',
+  '静': '靜',
+  '韦': '韋',
+  '韧': '韌',
+  '韩': '韓',
+  '韬': '韜',
+  '韵': '韻',
+  '页': '頁',
+  '顶': '頂',
+  '顷': '頃',
+  '项': '項',
+  '顺': '順',
+  '须': '須',
+  '顽': '頑',
+  '顾': '顧',
+  '顿': '頓',
+  '颁': '頒',
+  '颂': '頌',
+  '预': '預',
+  '颅': '顱',
+  '领': '領',
+  '颇': '頗',
+  '颈': '頸',
+  '颉': '頡',
+  '颊': '頰',
+  '颌': '頜',
+  '颖': '穎',
+  '颐': '頤',
+  '频': '頻',
+  '颓': '頹',
+  '颔': '頷',
+  '颗': '顆',
+  '题': '題',
+  '额': '額',
+  '颜': '顏',
+  '颤': '顫',
+  '颦': '顰',
+  '颧': '顴',
+  '风': '風',
+  '飓': '颶',
+  '飕': '颼',
+  '飘': '飄',
+  '飙': '飆',
+  '飞': '飛',
+  '饥': '飢',
+  '饭': '飯',
+  '饮': '飲',
+  '饯': '餞',
+  '饰': '飾',
+  '饱': '飽',
+  '饲': '飼',
+  '饴': '飴',
+  '饵': '餌',
+  '饶': '饒',
+  '饷': '餉',
+  '饺': '餃',
+  '饼': '餅',
+  '饿': '餓',
+  '馁': '餒',
+  '馅': '餡',
+  '馆': '館',
+  '馈': '饋',
+  '馋': '饞',
+  '馏': '餾',
+  '馒': '饅',
+  '马': '馬',
+  '驭': '馭',
+  '驮': '馱',
+  '驯': '馴',
+  '驰': '馳',
+  '驱': '驅',
+  '驳': '駁',
+  '驴': '驢',
+  '驶': '駛',
+  '驹': '駒',
+  '驻': '駐',
+  '驼': '駝',
+  '驾': '駕',
+  '驿': '驛',
+  '骂': '罵',
+  '骄': '驕',
+  '骆': '駱',
+  '骇': '駭',
+  '骋': '騁',
+  '验': '驗',
+  '骏': '駿',
+  '骑': '騎',
+  '骗': '騙',
+  '骚': '騷',
+  '骤': '驟',
+  '骥': '驥',
+  '骧': '驤',
+  '鬓': '鬢',
+  '鱼': '魚',
+  '鲁': '魯',
+  '鲍': '鮑',
+  '鲜': '鮮',
+  '鲤': '鯉',
+  '鲨': '鯊',
+  '鲸': '鯨',
+  '鳄': '鱷',
+  '鸟': '鳥',
+  '鸠': '鳩',
+  '鸡': '雞',
+  '鸢': '鳶',
+  '鸣': '鳴',
+  '鸥': '鷗',
+  '鸦': '鴉',
+  '鸭': '鴨',
+  '鸯': '鴦',
+  '鸳': '鴛',
+  '鸵': '鴕',
+  '鸽': '鴿',
+  '鸿': '鴻',
+  '鹃': '鵑',
+  '鹅': '鵝',
+  '鹉': '鵡',
+  '鹏': '鵬',
+  '鹤': '鶴',
+  '鹰': '鷹',
+  '鹭': '鷺',
+  '鹳': '鸛',
+  '麦': '麥',
+  '黄': '黃',
+  '齐': '齊',
+  '齿': '齒',
+  '龄': '齡',
+  '龙': '龍',
+  '龟': '龜',
+  '终': '終',
   '纪': '紀',
   '纯': '純',
   '组': '組',
   '织': '織',
-  '终': '終',
   '统': '統',
   '维': '維',
   '综': '綜',
   '绿': '綠',
   '网': '網',
   '职': '職',
-  '联': '聯',
-  '胜': '勝',
-  '舰': '艦',
-  '苏': '蘇',
   '获': '獲',
-  '营': '營',
-  '蓝': '藍',
-  '虽': '雖',
-  '虚': '虛',
-  '补': '補',
-  '装': '裝',
-  '计': '計',
-  '认': '認',
-  '议': '議',
-  '记': '記',
-  '讲': '講',
-  '论': '論',
-  '设': '設',
-  '证': '證',
-  '评': '評',
-  '识': '識',
-  '诉': '訴',
-  '词': '詞',
-  '诚': '誠',
-  '误': '誤',
-  '请': '請',
-  '课': '課',
-  '谁': '誰',
-  '调': '調',
-  '谈': '談',
-  '谋': '謀',
-  '谎': '謊',
-  '谢': '謝',
-  '谣': '謠',
-  '购': '購',
-  '贵': '貴',
-  '贸': '貿',
-  '费': '費',
-  '资': '資',
-  '质': '質',
-  '财': '財',
-  '败': '敗',
-  '车': '車',
-  '轻': '輕',
-  '转': '轉',
-  '输': '輸',
-  '达': '達',
-  '运': '運',
-  '远': '遠',
-  '进': '進',
-  '适': '適',
-  '边': '邊',
-  '钢': '鋼',
-  '铁': '鐵',
-  '银': '銀',
-  '键': '鍵',
-  '锁': '鎖',
-  '长': '長',
-  '间': '間',
-  '闷': '悶',
-  '阳': '陽',
-  '阴': '陰',
-  '际': '際',
-  '险': '險',
-  '陆': '陸',
-  '飘': '飄',
+  '写': '寫',
+  '会': '會',
+  '经': '經',
+
+  // Common Japanese Shinjitai / CJK variant kanji in anime titles
+  '呪': '咒',
+  '廻': '回',
+  '迴': '回',
+  '戦': '戰',
+  '兎': '兔',
+  '剣': '劍',
+  '竜': '龍',
+  '団': '團',
+  '撃': '擊',
+  '薬': '藥',
+  '総': '總',
+  '続': '續',
+  '鉄': '鐵',
+  '譲': '讓',
+  '桜': '櫻',
+  '荘': '莊',
+  '児': '兒',
+  '揺': '搖',
+  '獣': '獸',
+  '悪': '惡',
+  '霊': '靈',
+  '黒': '黑',
+  '姫': '姬',
+  '戯': '戲',
+  '芸': '藝',
+  '転': '轉',
+  '処': '處',
+  '変': '變',
+  '気': '氣',
+  '実': '實',
+  '対': '對',
+  '楽': '樂',
+  '帰': '歸',
+  '伝': '傳',
+  '絵': '繪',
+  '縁': '緣',
+  '錬': '煉',
+  '鍊': '煉',
 };
 
-/// Lowercases, strips whitespace, converts full-width Latin
-/// letters/digits/punctuation (U+FF01-FF5E) to their half-width
-/// equivalents (so e.g. "ＡＴＴＡＣＫ" and "Attack" compare equal), and
-/// maps known Simplified Chinese characters to Traditional Chinese via
-/// [_simplifiedToTraditional].
+/// Lowercases, converts full-width ASCII (U+FF01-FF5E) to half-width, maps
+/// Simplified/variant characters to Traditional Chinese, canonicalizes
+/// season and split-cour markers, and strips whitespace.
 String _normalize(String input) {
-  final withoutWhitespace = input
-      .toLowerCase()
-      .replaceAll(RegExp(r'\s+'), '')
-      .replaceAllMapped(
-        RegExp(r'[\uFF01-\uFF5E]'),
-        (m) => String.fromCharCode(m.group(0)!.codeUnitAt(0) - 0xFEE0),
-      );
+  if (input.isEmpty) return '';
+  final widthNormalized = input.toLowerCase().replaceAllMapped(
+    RegExp(r'[\uFF01-\uFF5E]'),
+    (m) => String.fromCharCode(m.group(0)!.codeUnitAt(0) - 0xFEE0),
+  );
+
   final buffer = StringBuffer();
-  for (final char in withoutWhitespace.split('')) {
+  for (final char in widthNormalized.split('')) {
     buffer.write(_simplifiedToTraditional[char] ?? char);
   }
-  return buffer.toString();
+  var mapped = buffer.toString();
+
+  // Canonicalize split-cour / part expressions BEFORE season expressions so
+  // "第2部分" becomes "part2" rather than matching "第2部".
+  mapped = mapped.replaceAllMapped(_explicitPartExpr, (m) {
+    final raw = m.group(1) ?? m.group(2) ?? m.group(3)!;
+    final parsed = _parseNumberToken(raw);
+    if (parsed == null || parsed <= 0) return m.group(0)!;
+    return 'part$parsed';
+  });
+  mapped = mapped.replaceAll(_firstHalfExpr, 'part1');
+  mapped = mapped.replaceAll(_secondHalfExpr, 'part2');
+
+  // Canonicalize season expressions ("第二季", "第贰季", "Season 2",
+  // "2nd Season", "S2" -> "第2季").
+  mapped = mapped.replaceAllMapped(_explicitSeasonExpr, (m) {
+    final raw =
+        m.group(1) ?? m.group(2) ?? m.group(3) ?? m.group(4) ?? m.group(5)!;
+    final parsed = _parseNumberToken(raw);
+    if (parsed == null || parsed <= 0) return m.group(0)!;
+    return '第$parsed季';
+  });
+
+  return mapped.replaceAll(RegExp(r'\s+'), '');
 }
 
 /// Punctuation/decoration commonly used to separate a title's "core" name
 /// from extra subtitle/season text (e.g. "OOO：Alt Title", "OOO 〇Sub〇").
-/// Splitting on these lets a short core title match against a much
-/// longer one even when word order differs and plain containment fails
-/// (see [_bestSimilarity]).
 final RegExp _segmentDelimiters = RegExp(
   '[，,、:：\\-\u2014~\uFF5E\u301C()\uFF08\uFF09\u3010\u3011\u300C\u300D'
   '\u3008\u3009\u3014\u3015\u3007\u25CB\u30FB]+',
 );
 
-/// Derived segments shorter than this are dropped. A two-character
-/// fragment like the "Re" of "Re：从零开始的异世界生活" carries no
-/// identifying information, yet [titleSimilarity] scores it 1.0 against
-/// any other title with the same prefix -- which used to make every
-/// "Re：..." series a perfect match for every other one.
 const _minSegmentLength = 3;
 
+final RegExp _pureQualifierSegment = RegExp(
+  r'^(?:第[0-9]+季|part[0-9]+|(?:特別|總集)篇|劇場版|ova|oad|sp)$',
+);
+
 /// The full [normalized] string plus each piece produced by splitting on
-/// [_segmentDelimiters] that is at least [_minSegmentLength] runes long.
-/// The whole string is always included regardless of length, so callers
-/// never lose the plain whole-title comparison.
+/// [_segmentDelimiters] that is at least [_minSegmentLength] runes long
+/// and is not a standalone season/part/format qualifier.
 Set<String> _segments(String normalized) {
   final parts = normalized
       .split(_segmentDelimiters)
       .map((s) => s.trim())
-      .where((s) => s.runes.length >= _minSegmentLength);
+      .where(
+        (s) =>
+            s.runes.length >= _minSegmentLength &&
+            !_pureQualifierSegment.hasMatch(s),
+      );
   return {normalized, ...parts};
 }
 
-/// The highest [titleSimilarity] score across every combination of [a]'s
-/// and [b]'s [_segments]. This lets a title's short "core" name match a
-/// candidate even when one side carries extra subtitle text that would
-/// otherwise dilute a whole-string character-overlap score below
-/// [matchThreshold] (see design doc's follow-up note on word-order and
-/// subtitle mismatches).
 double _bestSimilarity(String a, String b) {
   var best = 0.0;
   for (final segmentA in _segments(a)) {
     for (final segmentB in _segments(b)) {
-      final score = titleSimilarity(segmentA, segmentB);
+      final score = _rawSimilarity(segmentA, segmentB);
       if (score > best) best = score;
     }
   }
   return best;
 }
 
-/// Deliberately simple, non-academic similarity score in `[0, 1]`:
-/// containment (one string fully contains the other) scores by
-/// length-ratio, otherwise falls back to a character-set overlap ratio.
-/// Empty input always scores 0, even when both sides are empty -- the
-/// empty guard runs ahead of the identity check, so the "identical
-/// strings score 1" invariant does not extend to `('', '')`.
-/// See design doc "标题匹配策略" for why Levenshtein/Jaro-Winkler are
-/// deliberately not used here.
-///
-/// Public rather than library-private, so callers that rank plain
-/// `(id, title)` pairs instead of [MediaCandidate]s can reuse the
-/// exact same scoring -- see `MikanSubjectLocator`, which ranks Mikan
-/// 条目 search cards. Callers that only need to pick the best
-/// [MediaCandidate] should keep using [matchBest]: unlike this function,
-/// it also normalizes (case/width/Simplified-vs-Traditional) and
-/// segment-splits both sides first.
+/// Normalized similarity score in `[0, 1]` between [a] and [b], with
+/// Simplified/Traditional normalization, season-marker canonicalization,
+/// and down-weighting when season/cour markers conflict (so season 1 does
+/// not score high against season 2).
 double titleSimilarity(String a, String b) {
+  if (a.isEmpty || b.isEmpty) return 0;
+  final normA = _normalize(a);
+  final normB = _normalize(b);
+  if (normA.isEmpty || normB.isEmpty) return 0;
+  final raw = _rawSimilarity(normA, normB);
+  if (raw == 0) return 0;
+  final idA = _SeriesIdentity.parse(normA);
+  final idB = _SeriesIdentity.parse(normB);
+  if (idA.season != idB.season || idA.conflictsWith(idB)) {
+    return raw * 0.4;
+  }
+  return raw * idA.scoreMultiplierWith(idB);
+}
+
+double _rawSimilarity(String a, String b) {
   if (a.isEmpty || b.isEmpty) return 0;
   if (a == b) return 1;
   if (a.contains(b) || b.contains(a)) {

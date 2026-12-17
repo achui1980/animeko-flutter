@@ -129,6 +129,135 @@ void main() {
       const unrelated = Anime1Category(id: 1, title: 'Re：CREATORS');
       expect(matchBest([unrelated], 'Re：从零开始的异世界生活'), isNull);
     });
+
+    test('matches Simplified, Traditional, and Japanese kanji variants across '
+        'common anime titles', () {
+      final cases = <(String, String)>[
+        ('葬送的芙莉莲', '葬送的芙莉蓮'),
+        ('咒术回战', '咒術迴戰'),
+        ('咒术回战', '呪術廻戦'),
+        ('迷宫饭', '迷宮飯'),
+        ('孤独摇滚', '孤獨搖滾'),
+        ('胆大党', '膽大黨'),
+        ('链锯人', '鏈鋸人'),
+        ('青春猪头少年不会梦到兔女郎', '青春豬頭少年不會夢到兎女郎'),
+        ('药师少女的独语', '藥師少女的獨語'),
+        ('蔷薇少女', '薔薇少女'),
+        ('樱花庄的宠物女孩', '櫻花莊的寵物女孩'),
+        ('刀剑神域 圣剑篇', '刀劍神域 聖劍篇'),
+        ('无职转生 异世界行进曲', '無職轉生 異世界行進曲'),
+        ('苍蓝钢铁的琶音', '蒼藍鋼鐵的琶音'),
+        ('辉夜大小姐想让我告白', '輝夜大小姐想讓我告白'),
+        ('双星之阴阳师', '雙星之陰陽師'),
+      ];
+      for (final (simplified, variant) in cases) {
+        final candidate = Anime1Category(id: 1, title: variant);
+        expect(
+          matchBest([candidate], simplified),
+          candidate,
+          reason: 'Expected "$simplified" to match "$variant"',
+        );
+      }
+    });
+
+    test('normalizes equivalent season markers (第二季, 第2季, 第贰季, Season 2, '
+        '2nd Season, S2)', () {
+      const markers = <String>[
+        '葬送的芙莉莲 第二季',
+        '葬送的芙莉蓮 第2季',
+        '葬送的芙莉莲 第贰季',
+        '葬送的芙莉蓮 Season 2',
+        '葬送的芙莉蓮 2nd Season',
+        '葬送的芙莉蓮 S2',
+      ];
+      for (final query in markers) {
+        for (final candTitle in markers) {
+          final candidate = Anime1Category(id: 1, title: candTitle);
+          expect(
+            matchBest([candidate], query),
+            candidate,
+            reason: 'Expected "$query" to match "$candTitle"',
+          );
+        }
+      }
+    });
+
+    test('rejects S2 when searching season 1 and vice versa', () {
+      const s2 = Anime1Category(id: 1, title: '葬送的芙莉蓮 S2');
+      expect(matchBest([s2], '葬送的芙莉莲'), isNull);
+
+      const s1 = Anime1Category(id: 2, title: '葬送的芙莉蓮');
+      expect(matchBest([s1], '葬送的芙莉莲 Season 2'), isNull);
+    });
+
+    test('does not false-match unrelated series sharing a delimited season or '
+        'part segment', () {
+      const unrelatedSeason = Anime1Category(id: 1, title: '进击的巨人：第二季');
+      expect(matchBest([unrelatedSeason], '葬送的芙莉莲：第二季'), isNull);
+
+      const unrelatedPart = Anime1Category(id: 2, title: '进击的巨人：Part 2');
+      expect(matchBest([unrelatedPart], '间谍过家家：Part 2'), isNull);
+    });
+
+    test('normalizes split-cour expressions (Part 2, 后半, 第2クール) and avoids '
+        'matching Part 2 against bare Part 1', () {
+      const part2Variants = <String>[
+        '间谍过家家 Part 2',
+        '間諜過家家 後半',
+        '间谍过家家 后半',
+        '間諜過家家 第2クール',
+      ];
+      for (final query in part2Variants) {
+        for (final candTitle in part2Variants) {
+          final candidate = Anime1Category(id: 1, title: candTitle);
+          expect(
+            matchBest([candidate], query),
+            candidate,
+            reason: 'Expected "$query" to match "$candTitle"',
+          );
+        }
+      }
+
+      // Bare title (Part 1) must not pick Part 2.
+      const part2Only = Anime1Category(
+        id: 10,
+        title: '无职转生 ～到了异世界就拿出真本事～ Part 2',
+      );
+      expect(matchBest([part2Only], '无职转生 ～到了异世界就拿出真本事～'), isNull);
+
+      // When both bare and Part 2 exist, Part 2 query prefers Part 2.
+      const bare = Anime1Category(id: 11, title: '间谍过家家');
+      const cour2 = Anime1Category(id: 12, title: '間諜過家家 後半');
+      expect(matchBest([bare, cour2], '间谍过家家 Part 2'), cour2);
+    });
+  });
+
+  group('matchBestAcrossQueries', () {
+    test('returns best candidate across primary title and aliases', () {
+      const jpCandidate = Anime1Category(id: 1, title: 'ダンジョン飯');
+      const other = Anime1Category(id: 2, title: '無關動畫');
+      final result = matchBestAcrossQueries(
+        [other, jpCandidate],
+        ['迷宫饭', '九井谅子迷宫饭', 'ダンジョン飯'],
+      );
+      expect(result, jpCandidate);
+    });
+
+    test('picks candidate with highest score across all query titles', () {
+      const loose = Anime1Category(id: 1, title: '間諜過家家 特別篇');
+      const exactAlias = Anime1Category(id: 2, title: '間諜家家酒');
+      final result = matchBestAcrossQueries(
+        [loose, exactAlias],
+        ['间谍过家家', '间谍家家酒'],
+      );
+      expect(result, exactAlias);
+    });
+
+    test('returns null when targetTitles is empty or all below threshold', () {
+      const candidate = Anime1Category(id: 1, title: '葬送的芙莉蓮');
+      expect(matchBestAcrossQueries([candidate], const []), isNull);
+      expect(matchBestAcrossQueries([candidate], ['完全不同的番剧']), isNull);
+    });
   });
 
   group('titleSimilarity', () {
@@ -163,6 +292,15 @@ void main() {
       expect(
         titleSimilarity(match, subjectName),
         greaterThan(titleSimilarity(decoy, subjectName)),
+      );
+    });
+
+    test('penalizes season mismatch so season 1 does not score high against '
+        'season 2', () {
+      expect(titleSimilarity('葬送的芙莉莲', '葬送的芙莉蓮 第二季'), lessThan(matchThreshold));
+      expect(
+        titleSimilarity('葬送的芙莉莲 Season 2', '葬送的芙莉蓮'),
+        lessThan(matchThreshold),
       );
     });
   });
