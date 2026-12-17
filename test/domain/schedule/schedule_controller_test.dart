@@ -1,9 +1,10 @@
 import 'package:animeko_flutter/data/schedule/schedule_api.dart';
 import 'package:animeko_flutter/data/schedule/schedule_models.dart';
 import 'package:animeko_flutter/domain/schedule/schedule_controller.dart';
+import 'package:animeko_flutter/domain/subject_card.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
-import 'package:riverpod/riverpod.dart';
 
 class MockScheduleApi extends Mock implements ScheduleApi {}
 
@@ -167,5 +168,46 @@ void main() {
         );
       },
     );
+  });
+
+  group('filterScheduleDaysByFollowing', () {
+    test('retains only subjects whose non-null id is in followingIds', () {
+      const days = [
+        ScheduleDay(
+          date: '2026-04-01',
+          subjects: [
+            SubjectCard(id: 1, name: 'Following A'),
+            SubjectCard(id: 2, name: 'Not Following'),
+            SubjectCard(id: null, name: 'Unknown Id'),
+          ],
+        ),
+        ScheduleDay(
+          date: '2026-04-02',
+          subjects: [SubjectCard(id: 3, name: 'Not Following B')],
+        ),
+      ];
+
+      final filtered = filterScheduleDaysByFollowing(days, {1, 99});
+
+      expect(filtered, hasLength(2));
+      expect(filtered[0].date, '2026-04-01');
+      expect(filtered[0].subjects.map((s) => s.id), [1]);
+      expect(filtered[1].date, '2026-04-02');
+      expect(filtered[1].subjects, isEmpty);
+    });
+  });
+
+  group('resolveInitialScheduleDayIndex', () {
+    test('returns matching index when today is present, or 0 fallback', () {
+      const days = [
+        ScheduleDay(date: '2026-04-01', subjects: []),
+        ScheduleDay(date: '2026-04-02', subjects: []),
+        ScheduleDay(date: '2026-04-03', subjects: []),
+      ];
+
+      expect(resolveInitialScheduleDayIndex(days, '2026-04-02'), 1);
+      expect(resolveInitialScheduleDayIndex(days, '2099-01-01'), 0);
+      expect(resolveInitialScheduleDayIndex(const [], '2026-04-02'), -1);
+    });
   });
 }

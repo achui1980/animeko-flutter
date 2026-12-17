@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
 import 'package:animeko_flutter/domain/schedule/schedule_subject_score.dart';
@@ -112,5 +114,125 @@ void main() {
         isNull,
       );
     });
+
+    test(
+      'limits concurrent getSubject requests to maxScheduleScoreConcurrency and resolves queued requests',
+      () async {
+        final completers = <int, Completer<SubjectDetail>>{
+          for (var id = 1; id <= 10; id++) id: Completer<SubjectDetail>(),
+        };
+        var activeRequests = 0;
+        var maxObservedActive = 0;
+
+        when(() => api.getSubject(any())).thenAnswer((invocation) async {
+          final id = invocation.positionalArguments.single as int;
+          activeRequests++;
+          if (activeRequests > maxObservedActive) {
+            maxObservedActive = activeRequests;
+          }
+          try {
+            return await completers[id]!.future;
+          } finally {
+            activeRequests--;
+          }
+        });
+
+        final futures = [
+          for (var id = 1; id <= 10; id++)
+            container.read(scheduleSubjectScoreProvider(id).future),
+        ];
+
+        await Future<void>.delayed(Duration.zero);
+        expect(activeRequests, maxScheduleScoreConcurrency);
+        expect(maxObservedActive, maxScheduleScoreConcurrency);
+        verify(() => api.getSubject(any())).called(maxScheduleScoreConcurrency);
+
+        for (var id = 1; id <= 10; id++) {
+          completers[id]!.complete(detailWithScore('7.$id'));
+          await Future<void>.delayed(Duration.zero);
+          expect(
+            maxObservedActive,
+            lessThanOrEqualTo(maxScheduleScoreConcurrency),
+          );
+        }
+
+        final results = await Future.wait(futures);
+        expect(results.first, '7.1');
+        expect(results.last, '7.1');
+        expect(maxObservedActive, maxScheduleScoreConcurrency);
+        verify(
+          () => api.getSubject(any()),
+        ).called(10 - maxScheduleScoreConcurrency);
+      },
+    );
+
+    test(
+      'serves cached scores from keepAlive memory map even if family provider is invalidated',
+      () async {
+        when(
+          () => api.getSubject(1),
+        ).thenAnswer((_) async => detailWithScore('8.46'));
+
+        expect(
+          await container.read(scheduleSubjectScoreProvider(1).future),
+          '8.5',
+        );
+
+        container.invalidate(scheduleSubjectScoreProvider(1));
+        expect(
+          await container.read(scheduleSubjectScoreProvider(1).future),
+          '8.5',
+        );
+        verify(() => api.getSubject(1)).called(1);
+
+        container.read(scheduleScoreCacheProvider).clear();
+        container.invalidate(scheduleSubjectScoreProvider(1));
+        expect(
+          await container.read(scheduleSubjectScoreProvider(1).future),
+          '8.5',
+        );
+        verify(() => api.getSubject(1)).called(1);
+      },
+    );
+
+    test(
+      'caches null score for valid unrated subject without re-fetching, but allows retry after transient error',
+      () async {
+        when(
+          () => api.getSubject(10),
+        ).thenAnswer((_) async => detailWithScore(null));
+
+        expect(
+          await container.read(scheduleSubjectScoreProvider(10).future),
+          isNull,
+        );
+        container.invalidate(scheduleSubjectScoreProvider(10));
+        expect(
+          await container.read(scheduleSubjectScoreProvider(10).future),
+          isNull,
+        );
+        verify(() => api.getSubject(10)).called(1);
+
+        var attempts = 0;
+        when(() => api.getSubject(11)).thenAnswer((_) async {
+          attempts++;
+          if (attempts == 1) {
+            throw Exception('transient failure');
+          }
+          return detailWithScore('8.2');
+        });
+
+        expect(
+          await container.read(scheduleSubjectScoreProvider(11).future),
+          isNull,
+        );
+        container.invalidate(scheduleSubjectScoreProvider(11));
+        expect(
+          await container.read(scheduleSubjectScoreProvider(11).future),
+          '8.2',
+        );
+        expect(attempts, 2);
+      },
+    );
   });
 }

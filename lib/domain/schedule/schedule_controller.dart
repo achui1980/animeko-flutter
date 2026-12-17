@@ -13,6 +13,35 @@ class ScheduleDay {
   final List<SubjectCard> subjects;
 }
 
+/// Filters each [ScheduleDay]'s subjects to those whose non-null `id` is in
+/// [followingSubjectIds], preserving day ordering.
+List<ScheduleDay> filterScheduleDaysByFollowing(
+  List<ScheduleDay> days,
+  Set<int> followingSubjectIds,
+) {
+  return [
+    for (final day in days)
+      ScheduleDay(
+        date: day.date,
+        subjects: day.subjects
+            .where(
+              (subject) =>
+                  subject.id != null &&
+                  followingSubjectIds.contains(subject.id),
+            )
+            .toList(),
+      ),
+  ];
+}
+
+/// Returns the index of [todayDate] inside [days], `0` if [days] is non-empty
+/// and [todayDate] is absent, or `-1` when [days] is empty.
+int resolveInitialScheduleDayIndex(List<ScheduleDay> days, String todayDate) {
+  if (days.isEmpty) return -1;
+  final index = days.indexWhere((day) => day.date == todayDate);
+  return index >= 0 ? index : 0;
+}
+
 /// Formats a [DateTime] as `YYYY-MM-DD`. Pure function, directly testable
 /// with no mocking. See this file's Task 8 note in the plan doc regarding
 /// the unverified server-expected format for this string.
