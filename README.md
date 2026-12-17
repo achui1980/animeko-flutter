@@ -2,13 +2,19 @@
 
 [Animeko](https://github.com/open-ani/animeko) 的 Flutter 重写版：基于 Bangumi 的追番 /
 在线播放客户端。原项目为 Kotlin Multiplatform + Compose Multiplatform，本仓库是从零开始的
-Flutter 实现，**当前阶段只支持 macOS 桌面端**（Android / Windows 的产物只在发布流水线中构建，
-尚未作为开发目标验证）。
+Flutter 实现，**当前阶段主要面向 macOS 桌面端**（Android / Windows 产物已在发布流水线中自动构建）。
 
 架构与设计取舍见 `docs/superpowers/specs/` 与 `docs/superpowers/plans/` 下的设计文档，
 入口文档：`docs/superpowers/specs/2026-08-27-flutter-migration-phase1-design.md`。
 
-## 环境要求
+## 功能亮点
+
+- **Bangumi 追番同步**：OAuth 登录、在看/想看/看过收藏管理、播放进度达 85% 自动点格子（可在设置中开关）。
+- **多源聚合与 BT 边下边播**：支持在线番剧源（稀饭动漫 / anime1.me / AGE动漫 等）与 Mikan BT/磁力边下边播；可按画质（4K / 1080p / 720p / 自动）、字幕语言（简/繁）、视频编码（AVC / HEVC）配置自动选源偏好。
+- **桌面级播放与交互**：倍速记忆、自动连播下一集、全套键盘快捷键（设置页「键盘快捷键一览」可随时查看）、最小窗口保护与退出时自动回收后台 BT 进程及临时缓存。
+- **存储、缓存与在线更新**：支持离线剧集下载管理、封面磁盘缓存与 BT 临时缓存大小统计及一键清理，以及基于 GitHub Releases 的应用内版本检查。
+
+## 环境要求（本地开发）
 
 | 依赖 | 版本 / 说明 |
 | --- | --- |
@@ -26,20 +32,20 @@ Flutter 实现，**当前阶段只支持 macOS 桌面端**（Android / Windows �
 > 固定了插件集成方式（CocoaPods，不受 Flutter 版本默认值影响），但 SDK 本身
 > 仍需保持统一。
 
-### 需要额外用 Homebrew 安装的依赖
+### 需要额外用 Homebrew 安装的依赖（仅本地开发 / 打包）
 
 ```bash
 brew install cocoapods     # flutter build/run macos 解析插件 Pod 必需
-brew install rqbit         # BT 播放源的下载内核（运行时依赖）
-brew install create-dmg    # 仅打包 DMG 时需要（tools/build_dmg.sh）
+brew install rqbit         # 本地开发调试 BT 播放源时的下载内核（发布包已内置，终端用户无需安装）
+brew install create-dmg    # 仅本地打包 DMG 时需要（tools/build_dmg.sh）
 ```
 
 - **cocoapods**：`macos/Podfile` 使用 `use_frameworks!` 管理插件，缺少 `pod` 命令时
   `flutter run -d macos` 会在 pod install 阶段失败。
-- **rqbit**：`lib/data/torrent/rqbit_engine.dart` 通过 `Process.start('rqbit', ...)` 从
-  `PATH` 中启动一个本地 BT 服务进程（sidecar），用于 Mikan / RSS 磁力链路的边下边播。
-  没装它时应用可以正常启动，但选择 BT 播放源会失败；在线（非 BT）源不受影响。
-  注意：为了能派生该子进程，macOS 端已关闭 App Sandbox。
+- **rqbit**：`lib/data/torrent/rqbit_engine.dart` 按优先级查找 `ANIMEKO_RQBIT_PATH` →
+  App Bundle 内置 `Contents/Resources/rqbit`（或同目录 `rqbit.exe`）→ 系统 `PATH` / Homebrew 路径，
+  启动本地 BT sidecar 进程用于 Mikan / 磁力边下边播，并在应用退出时自动终止子进程与清理临时目录。
+  本地 `flutter run` 开发时若未装它，非 BT 在线源仍可正常使用；打包发布产物已内置 `rqbit`，普通用户开箱即用。
 - **create-dmg**：只有执行 `tools/build_dmg.sh` 打 DMG 时才需要，日常开发可跳过。
 
 验证环境：
@@ -71,28 +77,37 @@ flutter run -d macos
 
 ## 测试与静态检查
 
+仓库配置了 `.github/workflows/ci.yml`，在 Push `main` 与 Pull Request 时自动执行代码生成、格式校验、
+`flutter analyze` 与 `flutter test` 回归门禁。本地提交前请执行：
+
 ```bash
 flutter test                                  # 全量用例
 flutter test test/domain/auth/auth_controller_test.dart
 flutter test --plain-name "initial state is AuthUnauthenticated"  # 按用例名跑单个测试
-flutter analyze                               # 不允许出现 error
+flutter analyze                               # 静态检查（lib/ 保持零 error / warning / info）
 dart format lib test
 ```
 
-## 打包
+## 打包与发布
 
 ```bash
 ./scripts/build_macos.sh    # pub get + 代码生成 + flutter build macos --release
+                            # 若本机已安装 rqbit（或通过 RQBIT_BIN=/path/to/rqbit 指定），
+                            # 会自动打入 AniMeow.app/Contents/Resources/rqbit 并执行 ad-hoc 重签名；
+                            # 未安装则打印提示跳过，不中断开发构建。
                             # 产物：build/macos/Build/Products/Release/AniMeow.app
+
 ./tools/build_dmg.sh        # 在上一步基础上打 DMG，产物：build/dmg/AniMeow.dmg
 ```
 
-发布走 `.github/workflows/release.yml`：推送 `v*` tag 或手动触发 workflow_dispatch，
-会构建 macOS DMG、Windows zip 和按 ABI 拆分的 Android APK 并上传到 GitHub Release。
+发布走 `.github/workflows/release.yml`：推送 `v*` tag 或手动触发 `workflow_dispatch`，
+会先跑 `flutter analyze` 与 `flutter test` 门禁，随后从 `ikatson/rqbit` 官方 Release 自动拉取对应平台的
+`rqbit` 二进制内置到 macOS DMG（`Contents/Resources/rqbit`）与 Windows zip（同目录 `rqbit.exe`），
+并连同按 ABI 拆分的 Android APK 一并上传到 GitHub Release。
 
 ## 安装（发布版）
 
-前往 [Releases](../../releases) 下载对应平台的安装包。
+前往 [Releases](../../releases) 下载对应平台的安装包（macOS 与 Windows 安装包均已内置 `rqbit`，无需额外安装命令行依赖）。
 
 #### macOS 安装说明（未签名应用）
 
@@ -100,7 +115,7 @@ dart format lib test
 
 1. 双击 DMG → 拖 `AniMeow.app` 到「应用程序」文件夹
 2. **打开「终端」执行（最可靠）**：
-   ```bash
+   ```
    sudo xattr -rd com.apple.quarantine /Applications/AniMeow.app
    ```
 3. 然后正常双击打开（若仍提示，可再尝试右键点击 app → 打开 → 确认）
@@ -133,25 +148,26 @@ dart format lib test
 
 #### Windows 安装说明
 
-1. 解压 zip 到任意目录
+1. 解压 zip 到任意目录（请保持 `rqbit.exe` 与 `AniMeow.exe` 在同一目录）
 2. 双击 `AniMeow.exe` 运行
 
 ## 使用提示
 
 - 播放页支持多个数据源切换（anime1.me / 稀饭动漫 / AGE动漫 / Mikan 等），建议**优先选择「稀饭动漫」**作为播放源，其余数据源可在稀饭动漫无法播放时作为备选。
+- 可在「设置 → 播放与片源偏好」中配置默认播放倍速、自动连播、自动点格子及 Mikan 自动选源偏好（清晰度 / 字幕语言 / 编码）。
 
 ## 目录结构
 
 ```
 lib/
-  app/       入口、go_router 路由与重定向、主题、依赖注入
+  app/       入口、生命周期清理、go_router 路由与重定向、主题、依赖注入
   domain/    UseCase / controller 逻辑（Riverpod provider），纯 Dart
-  data/      Repository 实现、手写的 dio API client、Drift 数据库、本地存储封装
+  data/      Repository 实现、手写的 dio API client、Drift 数据库、缓存与本地存储封装
   platform/  平台相关胶水代码（浏览器唤起、平台信息）
   ui/        页面与组件，按功能分子目录
 test/        与 lib/ 一一对应
-scripts/     构建脚本
-tools/       打包脚本
+scripts/     构建脚本（含内置 rqbit 打包与重签名）
+tools/       DMG 打包脚本
 docs/        设计文档与实现计划
 ```
 

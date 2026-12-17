@@ -3,7 +3,7 @@
 #   1. 手动触发: Actions -> Release Build -> Run workflow
 #   2. 打 tag: git tag v1.0.0 && git push --tags
 #
-# 产物: macOS DMG + Windows zip + Android APK(按 ABI 拆分)，自动上传到 GitHub Release
+# 产物: macOS DMG (内置 rqbit) + Windows zip (内置 rqbit.exe) + Android APK(按 ABI 拆分)，自动上传到 GitHub Release
 
 name: Release Build
 
@@ -28,9 +28,40 @@ on:
     tags:
       - 'v*'
 
+env:
+  FLUTTER_VERSION: '3.41.6'
+  RQBIT_VERSION: 'v9.1.0'
+
 jobs:
+  # ===== 发布前静态分析与单测门禁 =====
+  verify:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Generate code (Riverpod/Drift)
+        run: dart run build_runner build --delete-conflicting-outputs
+
+      - name: Run static analysis
+        run: |
+          flutter analyze lib
+          flutter analyze --no-fatal-infos
+
+      - name: Run tests
+        run: flutter test
+
   # ===== macOS 构建 =====
   build-macos:
+    needs: [verify]
     runs-on: macos-latest
     if: github.event.inputs.platform == 'macos' || github.event.inputs.platform == 'all' || github.event.inputs.platform == ''
     steps:
@@ -38,7 +69,9 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
+          cache: true
 
       - name: Get version
         id: version
@@ -62,11 +95,24 @@ jobs:
       - name: Build macOS
         run: flutter build macos --release --build-name=${{ steps.version.outputs.version }}
 
+      - name: Download & bundle rqbit binary (macOS Universal)
+        run: |
+          APP="build/macos/Build/Products/Release/AniMeow.app"
+          mkdir -p "$APP/Contents/Resources"
+          RQBIT_URL="https://github.com/ikatson/rqbit/releases/download/${RQBIT_VERSION}/rqbit-osx-universal"
+          echo "Downloading rqbit (${RQBIT_VERSION}) from ${RQBIT_URL}..."
+          curl -fsSL --retry 3 "$RQBIT_URL" -o "$APP/Contents/Resources/rqbit"
+          chmod +x "$APP/Contents/Resources/rqbit"
+          file "$APP/Contents/Resources/rqbit"
+
       - name: Ad-hoc re-sign app bundle
         run: |
           APP="build/macos/Build/Products/Release/AniMeow.app"
           ENTITLEMENTS="macos/Runner/Release.entitlements"
-          # 先对所有内嵌的 framework / dylib 逐个 ad-hoc 签名（由内到外）
+          # 先对内置 rqbit 二进制与所有内嵌 framework / dylib 逐个 ad-hoc 签名（由内到外）
+          if [ -f "$APP/Contents/Resources/rqbit" ]; then
+            codesign --force --sign - --timestamp=none "$APP/Contents/Resources/rqbit"
+          fi
           find "$APP/Contents/Frameworks" \
             \( -name "*.dylib" -o -name "*.framework" \) -print0 2>/dev/null \
             | while IFS= read -r -d '' item; do
@@ -119,6 +165,7 @@ jobs:
 
   # ===== Windows 构建 =====
   build-windows:
+    needs: [verify]
     runs-on: windows-latest
     if: github.event.inputs.platform == 'windows' || github.event.inputs.platform == 'all' || github.event.inputs.platform == ''
     steps:
@@ -126,7 +173,9 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
+          cache: true
 
       - name: Get version
         id: version
@@ -151,6 +200,17 @@ jobs:
       - name: Build Windows
         run: flutter build windows --release --build-name=${{ steps.version.outputs.version }}
 
+      - name: Download & bundle rqbit.exe (Windows x64)
+        shell: pwsh
+        run: |
+          $rqbitUrl = "https://github.com/ikatson/rqbit/releases/download/$env:RQBIT_VERSION/rqbit.exe"
+          $dest = "build\windows\x64\runner\Release\rqbit.exe"
+          Write-Host "Downloading rqbit ($env:RQBIT_VERSION) from $rqbitUrl..."
+          curl.exe -fsSL --retry 3 "$rqbitUrl" -o "$dest"
+          if (-not (Test-Path "$dest")) {
+            throw "Failed to download rqbit.exe to $dest"
+          }
+
       - name: Package Windows zip
         shell: pwsh
         run: |
@@ -165,6 +225,7 @@ jobs:
 
   # ===== Android 构建 =====
   build-android:
+    needs: [verify]
     runs-on: ubuntu-latest
     if: github.event.inputs.platform == 'android' || github.event.inputs.platform == 'all' || github.event.inputs.platform == ''
     steps:
@@ -177,7 +238,9 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
+          cache: true
 
       - name: Get version
         id: version
@@ -220,12 +283,14 @@ jobs:
 
   # ===== 发布到 GitHub Release =====
   release:
-    needs: [build-macos, build-windows, build-android]
+    needs: [verify, build-macos, build-windows, build-android]
     runs-on: ubuntu-latest
     if: |
       always() &&
       (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') &&
-      !contains(needs.*.result, 'failure')
+      needs.verify.result == 'success' &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled')
     permissions:
       contents: write
     steps:
@@ -304,8 +369,8 @@ jobs:
 
             | 平台 | 文件 | 说明 |
             |------|------|------|
-            | macOS | `AniMeow-${{ steps.version.outputs.version }}-macOS.dmg` | 要求 macOS 11.0+，仅支持 Apple Silicon (M系列芯片) |
-            | Windows | `AniMeow-${{ steps.version.outputs.version }}-Windows.zip` | 解压即用 |
+            | macOS | `AniMeow-${{ steps.version.outputs.version }}-macOS.dmg` | 要求 macOS 11.0+（内置 `rqbit` BT 引擎，开箱支持 Mikan / 磁力边下边播） |
+            | Windows | `AniMeow-${{ steps.version.outputs.version }}-Windows.zip` | 解压即用（已内置 `rqbit.exe`） |
             | Android | `AniMeow-${{ steps.version.outputs.version }}-Android-arm64-v8a.apk` | 绝大多数 2018 年后的手机选这个 |
             | Android | `AniMeow-${{ steps.version.outputs.version }}-Android-armeabi-v7a.apk` | 老款 32 位手机选这个 |
 

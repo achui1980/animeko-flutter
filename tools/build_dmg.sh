@@ -8,20 +8,23 @@
 #
 # What it does:
 #   1. Runs scripts/build_macos.sh to produce a fresh release .app build
-#      (flutter pub get + codegen + `flutter build macos --release`).
-#   2. Copies just the .app into a clean staging folder, so nothing else
-#      that might be sitting in build/macos/Build/Products/Release/
-#      (e.g. leftover .dSYM bundles from a previous build) ends up
-#      inside the dmg.
+#      (flutter pub get + codegen + `flutter build macos --release` +
+#      optional built-in rqbit bundling & ad-hoc signing).
+#   2. Copies just the .app into a clean staging folder, ensuring rqbit is
+#      bundled into Contents/Resources/rqbit (and re-signed) when available
+#      on the host or via RQBIT_BIN, while excluding leftover .dSYM bundles.
 #   3. Runs create-dmg against that staging folder to produce a
 #      volume named "AniMeow" with the app icon on the left and an
 #      Applications drop-link on the right.
 #
 # Requirements:
 #   - create-dmg (install with: brew install create-dmg)
+#   - rqbit (optional but recommended for out-of-the-box BT playback:
+#     brew install rqbit, or pass RQBIT_BIN=/path/to/rqbit)
 #
 # Usage:
 #   ./tools/build_dmg.sh
+#   RQBIT_BIN=/path/to/rqbit ./tools/build_dmg.sh
 #
 # The resulting .dmg is left at:
 #   build/dmg/AniMeow.dmg
@@ -45,10 +48,12 @@ fi
 
 APP_NAME="AniMeow.app"
 APP_PATH="build/macos/Build/Products/Release/${APP_NAME}"
+ENTITLEMENTS_PATH="macos/Runner/Release.entitlements"
 DMG_DIR="build/dmg"
 DMG_NAME="AniMeow.dmg"
 DMG_PATH="${DMG_DIR}/${DMG_NAME}"
 STAGING_DIR="${DMG_DIR}/staging"
+STAGED_APP="${STAGING_DIR}/${APP_NAME}"
 
 echo "==> [1/3] Building release .app via scripts/build_macos.sh"
 "${REPO_ROOT}/scripts/build_macos.sh"
@@ -62,6 +67,29 @@ echo "==> [2/3] Staging a clean copy of ${APP_NAME}"
 rm -rf "${STAGING_DIR}"
 mkdir -p "${STAGING_DIR}"
 cp -R "${APP_PATH}" "${STAGING_DIR}/"
+
+# Ensure rqbit is bundled in the staged .app if available via RQBIT_BIN or PATH.
+if [ ! -f "${STAGED_APP}/Contents/Resources/rqbit" ]; then
+  RQBIT_SOURCE="${RQBIT_BIN:-$(command -v rqbit 2>/dev/null || true)}"
+  if [ -n "${RQBIT_SOURCE}" ] && [ -f "${RQBIT_SOURCE}" ]; then
+    mkdir -p "${STAGED_APP}/Contents/Resources"
+    cp "${RQBIT_SOURCE}" "${STAGED_APP}/Contents/Resources/rqbit"
+    chmod +x "${STAGED_APP}/Contents/Resources/rqbit"
+    codesign --force --sign - --timestamp=none "${STAGED_APP}/Contents/Resources/rqbit" || true
+    if [ -f "${ENTITLEMENTS_PATH}" ]; then
+      codesign --force --deep --sign - \
+        --entitlements "${ENTITLEMENTS_PATH}" \
+        --timestamp=none "${STAGED_APP}"
+    else
+      codesign --force --deep --sign - --timestamp=none "${STAGED_APP}"
+    fi
+    echo "    bundled rqbit into staged app: ${RQBIT_SOURCE}"
+  else
+    echo "    NOTE: packaging DMG without built-in rqbit (install via 'brew install rqbit' or set RQBIT_BIN)."
+  fi
+else
+  echo "    verified built-in rqbit at ${STAGED_APP}/Contents/Resources/rqbit"
+fi
 
 echo "==> [3/3] Packaging into ${DMG_NAME} with create-dmg"
 rm -f "${DMG_PATH}"

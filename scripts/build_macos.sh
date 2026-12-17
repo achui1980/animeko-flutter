@@ -7,12 +7,19 @@
 # What it does:
 #   1. purge generated macOS state                         (macos/Flutter/ephemeral plus
 #                                                           macos/Pods/Manifest.lock — see below)
-#   2. flutter pub get                                   (ensure deps match pubspec.lock)
+#   2. flutter pub get                                     (ensure deps match pubspec.lock)
 #   3. dart run build_runner build                         (regenerate *.g.dart before compiling,
 #                                                           so a stale codegen file never silently
 #                                                           ships in the built app; hang-proofed,
 #                                                           see run_codegen below)
 #   4. flutter build macos --release                       (produce the .app bundle)
+#   5. bundle rqbit binary (if available) & ad-hoc sign    (copies rqbit into Contents/Resources/rqbit
+#                                                           and re-signs with Release.entitlements)
+#
+# Optional environment variables:
+#   RQBIT_BIN             Explicit path to an rqbit binary to bundle into
+#                         Contents/Resources/rqbit (defaults to $(command -v rqbit)).
+#   CODEGEN_TIMEOUT_SECS  Max seconds for a single build_runner attempt (default: 600).
 #
 # Why step 1 exists:
 #   flutter pub get does NOT rewrite macos/Flutter/ephemeral/Flutter-Generated.xcconfig
@@ -33,6 +40,7 @@
 #
 # Usage:
 #   ./scripts/build_macos.sh
+#   RQBIT_BIN=/path/to/rqbit ./scripts/build_macos.sh
 #
 # The resulting .app is left at:
 #   build/macos/Build/Products/Release/AniMeow.app
@@ -50,6 +58,7 @@ cd "${REPO_ROOT}"
 
 APP_NAME="AniMeow.app"
 APP_PATH="build/macos/Build/Products/Release/${APP_NAME}"
+ENTITLEMENTS_PATH="macos/Runner/Release.entitlements"
 
 # How long a single build_runner attempt may take before we treat it as hung.
 # A cold full codegen run on this repo is ~30s, so 10 minutes is a wide margin.
@@ -87,7 +96,7 @@ run_codegen() {
   for attempt in 1 2; do
     release_stale_codegen_lock
 
-    dart run build_runner build &
+    dart run build_runner build --delete-conflicting-outputs &
     br_pid=$!
     ( sleep "${CODEGEN_TIMEOUT_SECS}"; kill -9 "${br_pid}" 2>/dev/null ) &
     watchdog_pid=$!
@@ -117,35 +126,73 @@ run_codegen() {
   done
 }
 
+# Ad-hoc sign nested libraries, optional bundled rqbit binary, and the outer
+# .app bundle while preserving Release.entitlements (non-sandboxed networking +
+# rqbit sidecar execution).
+resign_app_bundle() {
+  local target_app="$1"
+  if [ -f "${target_app}/Contents/Resources/rqbit" ]; then
+    codesign --force --sign - --timestamp=none "${target_app}/Contents/Resources/rqbit" || true
+  fi
+  if [ -d "${target_app}/Contents/Frameworks" ]; then
+    find "${target_app}/Contents/Frameworks" \
+      \( -name "*.dylib" -o -name "*.framework" \) -print0 2>/dev/null \
+      | while IFS= read -r -d '' item; do
+          codesign --force --sign - --timestamp=none "${item}" || true
+        done
+  fi
+  if [ -f "${ENTITLEMENTS_PATH}" ]; then
+    codesign --force --deep --sign - \
+      --entitlements "${ENTITLEMENTS_PATH}" \
+      --timestamp=none "${target_app}"
+  else
+    codesign --force --deep --sign - --timestamp=none "${target_app}"
+  fi
+}
+
 # Log which toolchain is actually being used — makes a mismatched SDK obvious in
 # build logs when several developers (or several local installs) are involved.
 echo "==> flutter: $(command -v flutter)"
 flutter --version | head -n 1
 
-echo "==> [1/4] purge stale generated macOS state (ephemeral + Pods manifest)"
+echo "==> [1/5] purge stale generated macOS state (ephemeral + Pods manifest)"
 rm -rf macos/Flutter/ephemeral
 # Forces `pod install`, which is the only thing that recreates
 # macos/Flutter/ephemeral/.symlinks — without it the purge above breaks the
 # Xcode copy phases that read plugin xcframeworks through those symlinks.
 rm -f macos/Pods/Manifest.lock
 
-echo "==> [2/4] flutter pub get"
+echo "==> [2/5] flutter pub get"
 flutter pub get
 
-echo "==> [3/4] dart run build_runner build"
+echo "==> [3/5] dart run build_runner build"
 run_codegen
 
-echo "==> [4/4] flutter build macos --release"
+echo "==> [4/5] flutter build macos --release"
 flutter build macos --release
 
-if [ -d "${APP_PATH}" ]; then
-  echo ""
-  echo "Build succeeded:"
-  echo "  ${REPO_ROOT}/${APP_PATH}"
-  echo ""
-  echo "Open it with:"
-  echo "  open \"${REPO_ROOT}/${APP_PATH}\""
-else
+if [ ! -d "${APP_PATH}" ]; then
   echo "ERROR: expected app bundle not found at ${APP_PATH}" >&2
   exit 1
 fi
+
+echo "==> [5/5] bundle rqbit sidecar (optional) & ad-hoc re-sign"
+RQBIT_SOURCE="${RQBIT_BIN:-$(command -v rqbit 2>/dev/null || true)}"
+if [ -n "${RQBIT_SOURCE}" ] && [ -f "${RQBIT_SOURCE}" ]; then
+  mkdir -p "${APP_PATH}/Contents/Resources"
+  cp "${RQBIT_SOURCE}" "${APP_PATH}/Contents/Resources/rqbit"
+  chmod +x "${APP_PATH}/Contents/Resources/rqbit"
+  echo "    bundled rqbit: ${RQBIT_SOURCE} -> ${APP_PATH}/Contents/Resources/rqbit"
+else
+  echo "    NOTE: rqbit binary not found on host (install via 'brew install rqbit' or set RQBIT_BIN)."
+  echo "          Skipping built-in rqbit bundling; non-BT sources still work."
+fi
+
+resign_app_bundle "${APP_PATH}"
+
+echo ""
+echo "Build succeeded:"
+echo "  ${REPO_ROOT}/${APP_PATH}"
+echo ""
+echo "Open it with:"
+echo "  open \"${REPO_ROOT}/${APP_PATH}\""

@@ -8,9 +8,30 @@ class MainFlutterWindow: NSWindow {
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
-    let windowFrame = self.frame
+    let minWindowSize = NSSize(width: 900, height: 620)
+    let defaultWindowSize = NSSize(width: 1200, height: 780)
+    var initialFrame = self.frame
+    let shouldResizeAndCenter =
+      initialFrame.size.width < minWindowSize.width ||
+      initialFrame.size.height < minWindowSize.height
+    if shouldResizeAndCenter {
+      if let visibleFrame = (self.screen ?? NSScreen.main)?.visibleFrame {
+        initialFrame.size = NSSize(
+          width: max(minWindowSize.width, min(defaultWindowSize.width, visibleFrame.width)),
+          height: max(minWindowSize.height, min(defaultWindowSize.height, visibleFrame.height))
+        )
+      } else {
+        initialFrame.size = defaultWindowSize
+      }
+    }
+
     self.contentViewController = flutterViewController
-    self.setFrame(windowFrame, display: true)
+    self.minSize = minWindowSize
+    self.contentMinSize = minWindowSize
+    self.setFrame(initialFrame, display: true)
+    if shouldResizeAndCenter {
+      self.center()
+    }
 
     RegisterGeneratedPlugins(registry: flutterViewController)
 
