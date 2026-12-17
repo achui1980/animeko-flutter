@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:animeko_flutter/data/subject/collection_type.dart';
+import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
 import 'package:animeko_flutter/domain/auth/auth_controller.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
@@ -15,6 +16,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class _MockSubjectApi extends Mock implements SubjectApi {}
 
 class _FakeScheduleController extends ScheduleController {
   _FakeScheduleController(this._days);
@@ -47,6 +51,25 @@ class _FakeDoingCollectionsController extends MyCollectionsController {
   @override
   Future<MyCollectionsPage> build({required CollectionType? type}) async =>
       _page;
+}
+
+class _SequenceScheduleController extends ScheduleController {
+  _SequenceScheduleController(this._onBuild);
+
+  final Future<List<ScheduleDay>> Function() _onBuild;
+
+  @override
+  Future<List<ScheduleDay>> build() => _onBuild();
+}
+
+class _SequenceDoingCollectionsController extends MyCollectionsController {
+  _SequenceDoingCollectionsController(this._onBuild);
+
+  final Future<MyCollectionsPage> Function() _onBuild;
+
+  @override
+  Future<MyCollectionsPage> build({required CollectionType? type}) =>
+      _onBuild();
 }
 
 Widget _wrap(
@@ -489,6 +512,293 @@ void main() {
 
       expect(find.text('在追番剧'), findsOneWidget);
       expect(find.text('路人番剧'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AppBar 刷新 button re-fetches schedule days and clears score cache to reload badges',
+    (tester) async {
+      final api = _MockSubjectApi();
+      var scheduleLoads = 0;
+      var scoreLoads = 0;
+
+      when(() => api.getSubject(1)).thenAnswer((_) async {
+        scoreLoads++;
+        return SubjectDetail(
+          id: 1,
+          name: 'Show',
+          nameCn: 'Show',
+          summary: '',
+          airDate: '2026-04-01',
+          tags: const [],
+          score: scoreLoads == 1 ? '7.5' : '8.4',
+          selfRating: const SelfRating(score: 0, tags: [], isPrivate: false),
+        );
+      });
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            subjectApiProvider.overrideWithValue(api),
+            scheduleControllerProvider.overrideWith(
+              () => _SequenceScheduleController(() async {
+                scheduleLoads++;
+                return scheduleLoads == 1
+                    ? const [
+                        ScheduleDay(
+                          date: '2026-04-01',
+                          subjects: [SubjectCard(id: 1, name: 'Old Show')],
+                        ),
+                      ]
+                    : const [
+                        ScheduleDay(
+                          date: '2026-04-01',
+                          subjects: [SubjectCard(id: 1, name: 'Updated Show')],
+                        ),
+                      ];
+              }),
+            ),
+          ],
+          child: const MaterialApp(home: ScheduleScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Old Show'), findsOneWidget);
+      expect(find.bySemanticsLabel('评分 7.5'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pumpAndSettle();
+
+      expect(scheduleLoads, 2);
+      expect(scoreLoads, 2);
+      expect(find.text('Old Show'), findsNothing);
+      expect(find.text('Updated Show'), findsOneWidget);
+      expect(find.bySemanticsLabel('评分 8.4'), findsOneWidget);
+    },
+  );
+
+  testWidgets('pull-to-refresh on schedule day list reloads schedule data', (
+    tester,
+  ) async {
+    var scheduleLoads = 0;
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          scheduleControllerProvider.overrideWith(
+            () => _SequenceScheduleController(() async {
+              scheduleLoads++;
+              return [
+                ScheduleDay(
+                  date: '2026-04-01',
+                  subjects: [
+                    SubjectCard(
+                      id: 1,
+                      name: scheduleLoads == 1 ? 'Before Pull' : 'After Pull',
+                    ),
+                  ],
+                ),
+              ];
+            }),
+          ),
+          scheduleSubjectScoreProvider.overrideWith(
+            (ref, subjectId) => Future.value(null),
+          ),
+        ],
+        child: const MaterialApp(home: ScheduleScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Before Pull'), findsOneWidget);
+
+    await tester.fling(
+      find.byKey(const Key('schedule_day_list')),
+      const Offset(0, 300),
+      1000,
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    expect(scheduleLoads, 2);
+    expect(find.text('Before Pull'), findsNothing);
+    expect(find.text('After Pull'), findsOneWidget);
+  });
+
+  testWidgets(
+    'refreshing while 只看在追 is active also reloads doing collections',
+    (tester) async {
+      var doingLoads = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          const [
+            ScheduleDay(
+              date: '2026-04-01',
+              subjects: [
+                SubjectCard(id: 10, name: 'Old Follow', nameCn: '旧追番剧'),
+                SubjectCard(id: 20, name: 'New Follow', nameCn: '新追番剧'),
+              ],
+            ),
+          ],
+          overrides: [
+            authControllerProvider.overrideWith(
+              () => _FakeAuthController(const AuthAuthenticated('u1')),
+            ),
+            myCollectionsControllerProvider(
+              type: CollectionType.doing,
+            ).overrideWith(
+              () => _SequenceDoingCollectionsController(() async {
+                doingLoads++;
+                return MyCollectionsPage(
+                  items: [
+                    const MyCollectionSubject(
+                      subjectId: 10,
+                      name: 'Old Follow',
+                      nameCn: '旧追番剧',
+                      collectionType: CollectionType.doing,
+                    ),
+                    if (doingLoads >= 2)
+                      const MyCollectionSubject(
+                        subjectId: 20,
+                        name: 'New Follow',
+                        nameCn: '新追番剧',
+                        collectionType: CollectionType.doing,
+                      ),
+                  ],
+                  hasMore: false,
+                );
+              }),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.widgetWithText(FilterChip, '只看在追'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('旧追番剧'), findsOneWidget);
+      expect(find.text('新追番剧'), findsNothing);
+
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pumpAndSettle();
+
+      expect(doingLoads, 2);
+      expect(find.text('旧追番剧'), findsOneWidget);
+      expect(find.text('新追番剧'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'disables AppBar 刷新 button and shows LinearProgressIndicator while refresh is in flight',
+    (tester) async {
+      final secondLoad = Completer<List<ScheduleDay>>();
+      var loadCount = 0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            scheduleControllerProvider.overrideWith(
+              () => _SequenceScheduleController(() {
+                loadCount++;
+                if (loadCount == 1) {
+                  return Future.value(const [
+                    ScheduleDay(
+                      date: '2026-04-01',
+                      subjects: [SubjectCard(id: 1, name: 'Initial Show')],
+                    ),
+                  ]);
+                }
+                return secondLoad.future;
+              }),
+            ),
+            scheduleSubjectScoreProvider.overrideWith(
+              (ref, subjectId) => Future.value(null),
+            ),
+          ],
+          child: const MaterialApp(home: ScheduleScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pump();
+
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(find.text('Initial Show'), findsOneWidget);
+      final refreshButton = tester.widget<IconButton>(
+        find.ancestor(
+          of: find.byIcon(Icons.refresh),
+          matching: find.byType(IconButton),
+        ),
+      );
+      expect(refreshButton.onPressed, isNull);
+
+      secondLoad.complete(const [
+        ScheduleDay(
+          date: '2026-04-01',
+          subjects: [SubjectCard(id: 1, name: 'Refreshed Show')],
+        ),
+      ]);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(LinearProgressIndicator), findsNothing);
+      expect(find.text('Refreshed Show'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'AppBar 刷新 button recovers from error state and positions freshly mounted list on today',
+    (tester) async {
+      final now = DateTime.now();
+      final days = [
+        for (var i = -1; i <= 5; i++)
+          ScheduleDay(
+            date: todayDateString(now.add(Duration(days: i))),
+            subjects: [SubjectCard(id: i + 10, name: 'Anime day $i')],
+          ),
+      ];
+      var callCount = 0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          retry: (retryCount, error) => null,
+          overrides: [
+            scheduleControllerProvider.overrideWith(
+              () => _SequenceScheduleController(() {
+                callCount++;
+                if (callCount == 2) {
+                  return Future<List<ScheduleDay>>.error(Exception('offline'));
+                }
+                return Future.value(days);
+              }),
+            ),
+            scheduleSubjectScoreProvider.overrideWith(
+              (ref, subjectId) => Future.value(null),
+            ),
+          ],
+          child: const MaterialApp(home: ScheduleScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Anime day 0'), findsOneWidget);
+
+      // Second load fails -> transitions to error screen (unmounting ListView).
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('加载新番时间表失败：'), findsOneWidget);
+
+      // Third load via AppBar 刷新 recovers and re-positions ListView on today.
+      await tester.tap(find.byTooltip('刷新'));
+      await tester.pumpAndSettle();
+
+      final verticalList = tester.widget<ListView>(
+        find.byKey(const Key('schedule_day_list')),
+      );
+      expect(verticalList.controller!.offset, greaterThan(0));
     },
   );
 }

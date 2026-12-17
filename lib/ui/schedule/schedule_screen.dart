@@ -77,11 +77,44 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
   bool _didInitialPositioning = false;
   bool _isAnimatingToDay = false;
   bool _loadingMoreFollowing = false;
+  bool _isRefreshing = false;
 
   @override
   void dispose() {
     _scrollController.dispose();
     super.dispose();
+  }
+
+  Future<void> _refresh() async {
+    if (_isRefreshing) return;
+    if (!_scrollController.hasClients) {
+      _didInitialPositioning = false;
+    }
+    setState(() {
+      _isRefreshing = true;
+      _loadingMoreFollowing = false;
+    });
+    try {
+      ref.read(scheduleScoreCacheProvider).clear();
+      ref.invalidate(scheduleSubjectScoreProvider);
+      final isAuthenticated =
+          ref.read(authControllerProvider) is AuthAuthenticated;
+      await Future.wait<Object?>([
+        ref.refresh(scheduleControllerProvider.future),
+        if (isAuthenticated && _onlyFollowing)
+          ref.refresh(
+            myCollectionsControllerProvider(type: CollectionType.doing).future,
+          ),
+      ]);
+    } catch (_) {
+      // Provider state surfaces any load error directly in the UI.
+    } finally {
+      if (mounted) {
+        setState(() {
+          _isRefreshing = false;
+        });
+      }
+    }
   }
 
   double _sectionHeight(ScheduleDay day) {
@@ -179,20 +212,26 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
         ? ref.watch(myCollectionsControllerProvider(type: CollectionType.doing))
         : null;
 
+    final isBusy =
+        _isRefreshing ||
+        (daysAsync.isLoading && !daysAsync.hasValue && !daysAsync.hasError);
+
     return Scaffold(
       appBar: AppBar(
         title: const Text('追番日历'),
-        actions: buildStandardActions(context),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.refresh),
+            tooltip: '刷新',
+            onPressed: isBusy ? null : _refresh,
+          ),
+          ...buildStandardActions(context),
+        ],
       ),
       body: daysAsync.when(
         loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) => ErrorRetryView(
-          message: '加载新番时间表失败：$error',
-          onRetry: () {
-            _didInitialPositioning = false;
-            ref.invalidate(scheduleControllerProvider);
-          },
-        ),
+        error: (error, _) =>
+            ErrorRetryView(message: '加载新番时间表失败：$error', onRetry: _refresh),
         data: (rawDays) {
           final padding = pagePadding(context);
           final today = todayDateString(DateTime.now());
@@ -249,6 +288,7 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (_isRefreshing) const LinearProgressIndicator(minHeight: 2),
               _buildTopControlBar(
                 context: context,
                 padding: padding,
@@ -357,136 +397,154 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
       }
       if (displayDays.isNotEmpty &&
           displayDays.every((day) => day.subjects.isEmpty)) {
-        return Center(
-          child: Text(
-            '当前时间表中暂无你在追的番剧',
-            style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+        return RefreshIndicator(
+          onRefresh: _refresh,
+          child: LayoutBuilder(
+            builder: (context, constraints) => SingleChildScrollView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              child: SizedBox(
+                height: constraints.maxHeight,
+                child: Center(
+                  child: Text(
+                    '当前时间表中暂无你在追的番剧',
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
             ),
           ),
         );
       }
     }
 
-    return NotificationListener<ScrollUpdateNotification>(
-      onNotification: (notification) {
-        if (!_isAnimatingToDay &&
-            notification.depth == 0 &&
-            notification.metrics.axis == Axis.vertical &&
-            notification.dragDetails != null) {
-          final index = _dayIndexAtOffset(
-            displayDays,
-            notification.metrics.pixels,
-          );
-          if (index >= 0) {
-            final nextDate = displayDays[index].date;
-            if (nextDate != _selectedDate) {
-              setState(() {
-                _selectedDate = nextDate;
-              });
+    return RefreshIndicator(
+      onRefresh: _refresh,
+      child: NotificationListener<ScrollUpdateNotification>(
+        onNotification: (notification) {
+          if (!_isAnimatingToDay &&
+              notification.depth == 0 &&
+              notification.metrics.axis == Axis.vertical &&
+              notification.dragDetails != null) {
+            final index = _dayIndexAtOffset(
+              displayDays,
+              notification.metrics.pixels,
+            );
+            if (index >= 0) {
+              final nextDate = displayDays[index].date;
+              if (nextDate != _selectedDate) {
+                setState(() {
+                  _selectedDate = nextDate;
+                });
+              }
             }
           }
-        }
-        return false;
-      },
-      child: ListView.builder(
-        key: const Key('schedule_day_list'),
-        controller: _scrollController,
-        padding: const EdgeInsets.only(bottom: 16),
-        itemCount: displayDays.length,
-        itemBuilder: (context, index) {
-          final day = displayDays[index];
-          final isToday = day.date == today;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SizedBox(
-                height: _dayHeaderHeight,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: padding),
-                  child: Row(
-                    children: [
-                      Text(
-                        formatScheduleDate(day.date),
-                        style: Theme.of(context).textTheme.titleMedium
-                            ?.copyWith(
-                              fontWeight: FontWeight.bold,
-                              color: Theme.of(context).colorScheme.primary,
-                            ),
-                      ),
-                      if (isToday) ...[
-                        const SizedBox(width: 8),
-                        const TagChip(label: '今天'),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              if (day.subjects.isEmpty)
+          return false;
+        },
+        child: ListView.builder(
+          key: const Key('schedule_day_list'),
+          controller: _scrollController,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.only(bottom: 16),
+          itemCount: displayDays.length,
+          itemBuilder: (context, index) {
+            final day = displayDays[index];
+            final isToday = day.date == today;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
                 SizedBox(
-                  height: _dayEmptyHeight,
+                  height: _dayHeaderHeight,
                   child: Padding(
                     padding: EdgeInsets.symmetric(horizontal: padding),
-                    child: Align(
-                      alignment: Alignment.centerLeft,
-                      child: Text(
-                        effectiveOnlyFollowing ? '当日暂无在追番剧更新' : '当日暂无番剧更新',
-                        style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    child: Row(
+                      children: [
+                        Text(
+                          formatScheduleDate(day.date),
+                          style: Theme.of(context).textTheme.titleMedium
+                              ?.copyWith(
+                                fontWeight: FontWeight.bold,
+                                color: Theme.of(context).colorScheme.primary,
+                              ),
+                        ),
+                        if (isToday) ...[
+                          const SizedBox(width: 8),
+                          const TagChip(label: '今天'),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+                if (day.subjects.isEmpty)
+                  SizedBox(
+                    height: _dayEmptyHeight,
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: padding),
+                      child: Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          effectiveOnlyFollowing ? '当日暂无在追番剧更新' : '当日暂无番剧更新',
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.onSurfaceVariant,
+                              ),
                         ),
                       ),
                     ),
-                  ),
-                )
-              else
-                SizedBox(
-                  height: _dayCardsHeight,
-                  child: ListView.builder(
-                    scrollDirection: Axis.horizontal,
-                    padding: EdgeInsets.symmetric(horizontal: padding),
-                    itemCount: day.subjects.length,
-                    itemBuilder: (context, subjectIndex) {
-                      final card = day.subjects[subjectIndex];
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: SizedBox(
-                          width: 120,
-                          child: Consumer(
-                            builder: (context, ref, child) {
-                              final scoreBadge = card.id == null
-                                  ? null
-                                  : switch (ref.watch(
-                                      scheduleSubjectScoreProvider(card.id!),
-                                    )) {
-                                      AsyncData(
-                                        :final value,
-                                        isLoading: false,
-                                      ) =>
-                                        value,
-                                      AsyncData() ||
-                                      AsyncLoading() ||
-                                      AsyncError() => null,
-                                    };
-                              return AnimeCoverCard(
-                                imageUrl: card.imageUrl ?? '',
-                                title: card.nameCn ?? card.name,
-                                subtitle: formatScheduleEpisodeMetadata(
-                                  episodeSort: card.episodeSort,
-                                  airingTime: card.airingTime,
-                                ),
-                                scoreBadge: scoreBadge,
-                                onTap: () => openSubjectDetail(context, card),
-                              );
-                            },
+                  )
+                else
+                  SizedBox(
+                    height: _dayCardsHeight,
+                    child: ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      padding: EdgeInsets.symmetric(horizontal: padding),
+                      itemCount: day.subjects.length,
+                      itemBuilder: (context, subjectIndex) {
+                        final card = day.subjects[subjectIndex];
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 8),
+                          child: SizedBox(
+                            width: 120,
+                            child: Consumer(
+                              builder: (context, ref, child) {
+                                final scoreBadge = card.id == null
+                                    ? null
+                                    : switch (ref.watch(
+                                        scheduleSubjectScoreProvider(card.id!),
+                                      )) {
+                                        AsyncData(
+                                          :final value,
+                                          isLoading: false,
+                                        ) =>
+                                          value,
+                                        AsyncData() ||
+                                        AsyncLoading() ||
+                                        AsyncError() => null,
+                                      };
+                                return AnimeCoverCard(
+                                  imageUrl: card.imageUrl ?? '',
+                                  title: card.nameCn ?? card.name,
+                                  subtitle: formatScheduleEpisodeMetadata(
+                                    episodeSort: card.episodeSort,
+                                    airingTime: card.airingTime,
+                                  ),
+                                  scoreBadge: scoreBadge,
+                                  onTap: () => openSubjectDetail(context, card),
+                                );
+                              },
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
-                ),
-            ],
-          );
-        },
+              ],
+            );
+          },
+        ),
       ),
     );
   }
