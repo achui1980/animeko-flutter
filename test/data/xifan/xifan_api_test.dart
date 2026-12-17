@@ -63,7 +63,7 @@ void main() {
         'dm1.xfdm.pro at all', () async {
       when(
         () => supabaseDio.post<List<dynamic>>(
-          any(),
+          'https://api.xifanacg.com/rest/v1/rpc/search_animes',
           data: {'search_term': '穹庐下的魔女'},
         ),
       ).thenAnswer(
@@ -430,7 +430,7 @@ void main() {
         'candidates[].url', () async {
       when(
         () => supabaseDio.post<Map<String, dynamic>>(
-          any(),
+          'https://api.xifanacg.com/functions/v1/issue-web-playback',
           data: {'action': 'fallback', 'episode_id': 122517},
         ),
       ).thenAnswer(
@@ -683,10 +683,13 @@ var player_aaaa={"flag":"play","encrypt":0,"vod_data":{"vod_name":"x"}}
     expect(dio.options.headers['User-Agent'], isNotEmpty);
   });
 
-  test('xifanSupabaseDioProvider sets a non-empty apikey header', () {
+  test('xifanSupabaseDioProvider uses the current public apikey', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
     final dio = container.read(xifanSupabaseDioProvider);
-    expect(dio.options.headers['apikey'], isNotEmpty);
+    expect(
+      dio.options.headers['apikey'],
+      'sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA',
+    );
   });
 }

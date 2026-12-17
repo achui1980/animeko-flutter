@@ -32,11 +32,10 @@ class XifanApi {
 
   static const _searchBaseUrl = 'https://dm1.xfdm.pro';
   static const _supabaseSearchUrl =
-      'https://rzmsnqblptbceicadbyd.supabase.co/rest/v1/rpc/search_animes';
+      'https://api.xifanacg.com/rest/v1/rpc/search_animes';
   static const _nextSiteBaseUrl = 'https://next.xifanacg.com';
   static const _supabasePlaybackUrl =
-      'https://rzmsnqblptbceicadbyd.supabase.co/functions/v1/issue-web-playback'
-      '?forceFunctionRegion=ap-southeast-1';
+      'https://api.xifanacg.com/functions/v1/issue-web-playback';
 
   /// Searches 稀饭动漫 for [title]. Tries the Supabase-backed
   /// `search_animes` RPC first (see [_searchViaSupabase]) -- this is the
@@ -67,7 +66,8 @@ class XifanApi {
   /// POSTs to the `search_animes` RPC used by `next.xifanacg.com`
   /// (reverse-engineered 2026-09-10: the site calls
   /// `createClient().rpc('search_animes', {search_term: ...})` against
-  /// Supabase project `rzmsnqblptbceicadbyd`). Rows missing a valid
+  /// Supabase project `rzmsnqblptbceicadbyd`, now exposed through
+  /// `api.xifanacg.com` (re-verified 2026-11-03)). Rows missing a valid
   /// numeric `id` or string `title` are skipped rather than aborting the
   /// whole search.
   Future<List<XifanBangumi>> _searchViaSupabase(String title) async {
@@ -263,9 +263,9 @@ class XifanApi {
   }
 
   /// POSTs to the `issue-web-playback` Supabase edge function used by
-  /// `next.xifanacg.com` (reverse-engineered 2026-09-10). Confirmed live
-  /// to require NO auth header at all -- unlike [_searchViaSupabase],
-  /// which needs `apikey`. Body is `{"action": "fallback", "episode_id":
+  /// `next.xifanacg.com`, now through `api.xifanacg.com` with the public
+  /// `apikey` configured below (re-verified 2026-11-03).
+  /// Body is `{"action": "fallback", "episode_id":
   /// episodeId}`; the response's top-level `url` field duplicates its
   /// first `candidates[].url`, so all `candidates[].url` entries are
   /// collected as fallback lines (mirroring the "线路" concept from the
@@ -376,7 +376,8 @@ const _xifanSupabaseReceiveTimeout = Duration(seconds: 10);
 /// backing `next.xifanacg.com`. By Supabase's design this key is meant
 /// to be embedded client-side -- access control is enforced server-side
 /// via row-level security, not by keeping this value secret.
-const _xifanSupabaseApiKey = 'sb_publishable_aCb7uwyLN6H-sMjze4dRGA_2MDuROLF';
+// Re-verified against the site's public createClient configuration 2026-11-03.
+const _xifanSupabaseApiKey = 'sb_publishable_OBIVAWACIX6lPXrO98_z24_HcsmalkA';
 
 /// Dio for 稀饭动漫's Supabase-backed API (`next.xifanacg.com`) --
 /// PRIMARY backend for [XifanApi.search]/[XifanApi.listEpisodes]/
