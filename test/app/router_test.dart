@@ -38,8 +38,7 @@ class _FakeProxySettingsController extends ProxySettingsController {
 /// network requests whose internal Dio timeout Timers can still be
 /// pending when the test tears down, tripping flutter_test's
 /// "A Timer is still pending" assertion.
-class _FakeHomeRecommendationsController
-    extends HomeRecommendationsController {
+class _FakeHomeRecommendationsController extends HomeRecommendationsController {
   @override
   Future<HomeRecommendationsPage> build() async =>
       const HomeRecommendationsPage(items: [], hasMore: false);
@@ -91,48 +90,45 @@ void main() {
     },
   );
 
-  testWidgets(
-    'navigating to /login on demand shows the login button, and a '
-    'successful login pops back to Home',
-    (tester) async {
-      final fake = _FakeAuthController();
-      final container = ProviderContainer(
-        overrides: [
-          authControllerProvider.overrideWith(() => fake),
-          ..._homeNetworkOverrides,
-        ],
-      );
-      addTearDown(container.dispose);
+  testWidgets('navigating to /login on demand shows the login button, and a '
+      'successful login pops back to Home', (tester) async {
+    final fake = _FakeAuthController();
+    final container = ProviderContainer(
+      overrides: [
+        authControllerProvider.overrideWith(() => fake),
+        ..._homeNetworkOverrides,
+      ],
+    );
+    addTearDown(container.dispose);
 
-      GoRouter? router;
-      await tester.pumpWidget(
-        UncontrolledProviderScope(
-          container: container,
-          child: Consumer(
-            builder: (context, ref, _) {
-              router = ref.watch(appRouterProvider);
-              return MaterialApp.router(routerConfig: router!);
-            },
-          ),
+    GoRouter? router;
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: Consumer(
+          builder: (context, ref, _) {
+            router = ref.watch(appRouterProvider);
+            return MaterialApp.router(routerConfig: router!);
+          },
         ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
 
-      router!.push('/login');
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+    router!.push('/login');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
 
-      expect(find.text('Log in with Bangumi'), findsOneWidget);
+    expect(find.text('Log in with Bangumi'), findsOneWidget);
 
-      fake.state = const AuthAuthenticated('user-1');
-      await tester.pump();
-      await tester.pump(const Duration(seconds: 1));
+    fake.state = const AuthAuthenticated('user-1');
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
 
-      expect(find.text('Log in with Bangumi'), findsNothing);
-      expect(find.text('AniMeow'), findsOneWidget);
-    },
-  );
+    expect(find.text('Log in with Bangumi'), findsNothing);
+    expect(find.text('AniMeow'), findsOneWidget);
+  });
 
   testWidgets(
     'guest (unauthenticated) user can still reach /collection directly '
@@ -259,7 +255,7 @@ void main() {
   });
 
   testWidgets(
-    'the Settings tab is a 4th bottom-nav destination and renders SettingsScreen',
+    'the Settings tab is the 5th nav destination and /collection is the 2nd shell tab',
     (tester) async {
       final fake = _FakeAuthController();
       final container = ProviderContainer(
@@ -302,15 +298,14 @@ void main() {
       await tester.pump(const Duration(seconds: 1));
 
       // Navigate to the Settings tab by URL, same way the other shell
-      // branches (/home, /search, /schedule) are already reached elsewhere
-      // in this test file.
+      // branches (/home, /collection, /search, /schedule) are reached.
       router!.go('/settings');
       await tester.pump();
       await tester.pump(const Duration(seconds: 1));
 
-      expect(find.byType(NavigationDestination), findsNWidgets(4));
+      expect(find.byType(NavigationDestination), findsNWidgets(5));
       final navBar = tester.widget<NavigationBar>(find.byType(NavigationBar));
-      expect(navBar.selectedIndex, 3);
+      expect(navBar.selectedIndex, 4);
       expect(find.text('Alice'), findsOneWidget);
     },
   );

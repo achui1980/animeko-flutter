@@ -69,10 +69,6 @@ GoRouter appRouter(Ref ref) {
         builder: (context, state) => const ProxySettingsScreen(),
       ),
       GoRoute(
-        path: '/collection',
-        builder: (context, state) => const MyCollectionScreen(),
-      ),
-      GoRoute(
         path: '/downloads',
         builder: (context, state) => const DownloadManagerScreen(),
       ),
@@ -85,6 +81,14 @@ GoRouter appRouter(Ref ref) {
               GoRoute(
                 path: '/home',
                 builder: (context, state) => const HomeScreen(),
+              ),
+            ],
+          ),
+          StatefulShellBranch(
+            routes: [
+              GoRoute(
+                path: '/collection',
+                builder: (context, state) => const MyCollectionScreen(),
               ),
             ],
           ),

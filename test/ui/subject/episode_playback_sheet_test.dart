@@ -1,5 +1,8 @@
 import 'dart:async';
 
+import 'package:animeko_flutter/data/auth/bangumi_oauth_models.dart';
+import 'package:animeko_flutter/data/auth/secure_token_storage.dart';
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/domain/media/media_registry.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
@@ -9,6 +12,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeCandidate implements MediaCandidate {
   const _FakeCandidate(this.sourceId, this.title, {this.id});
@@ -29,9 +33,19 @@ class _FakeEpisode implements MediaEpisode {
 
 class MockMediaSource extends Mock implements MediaSource {}
 
+class MockBangumiEpisodeCollectionApi extends Mock
+    implements BangumiEpisodeCollectionApi {}
+
+class MockSecureTokenStorage extends Mock implements SecureTokenStorage {}
+
 void main() {
   setUpAll(() {
     registerFallbackValue(const _FakeCandidate('fallback', 'fallback'));
+    registerFallbackValue(EpisodeWatchStatus.unwatched);
+  });
+
+  setUp(() {
+    SharedPreferences.setMockInitialValues({});
   });
 
   const episode = SubjectEpisode(
@@ -286,4 +300,204 @@ void main() {
       expect(find.text('暂无播放源'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'displays formatted duration label when episode.duration is set',
+    (tester) async {
+      await tester.pumpWidget(
+        wrap(
+          const EpisodePlaybackSheet(
+            subjectId: 1,
+            subjectName: '目标番剧',
+            ordinalIndex: 0,
+            episode: SubjectEpisode(
+              episodeId: 1,
+              sort: 1,
+              ep: '1',
+              type: 'MAIN',
+              name: 'EP1',
+              nameCn: '第1集',
+              airdate: '2023-09-29',
+              duration: '00:24:00',
+            ),
+          ),
+          overrides: [mediaSourcesProvider.overrideWithValue(const [])],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('⏱ 24:00'), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'displays collapsible episode description collapsed to 2 lines by default and expands on tap',
+    (tester) async {
+      const longDescription =
+          '第一行剧情简介：勇者辛美尔一行人击败魔王凯旋归来。\n'
+          '第二行剧情简介：五十年后流星雨再度降临。\n'
+          '第三行剧情简介：芙莉莲踏上了重新认识人类的旅途。';
+
+      await tester.pumpWidget(
+        wrap(
+          const EpisodePlaybackSheet(
+            subjectId: 1,
+            subjectName: '目标番剧',
+            ordinalIndex: 0,
+            episode: SubjectEpisode(
+              episodeId: 1,
+              sort: 1,
+              ep: '1',
+              type: 'MAIN',
+              name: 'EP1',
+              nameCn: '冒险的终点',
+              airdate: '2023-09-29',
+              description: longDescription,
+            ),
+          ),
+          overrides: [mediaSourcesProvider.overrideWithValue(const [])],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final textFinder = find.byKey(const Key('episode_description_text'));
+      expect(textFinder, findsOneWidget);
+      expect(tester.widget<Text>(textFinder).maxLines, 2);
+      expect(tester.widget<Text>(textFinder).overflow, TextOverflow.ellipsis);
+
+      // Tap description to expand full text.
+      await tester.tap(find.byKey(const Key('episode_description_toggle')));
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<Text>(textFinder).maxLines, isNull);
+
+      // Tap again to collapse back to 2 lines.
+      await tester.tap(find.byKey(const Key('episode_description_toggle')));
+      await tester.pumpAndSettle();
+
+      expect(tester.widget<Text>(textFinder).maxLines, 2);
+    },
+  );
+
+  testWidgets(
+    'toggles episode watched/unwatched status alongside 片源校准 button',
+    (tester) async {
+      final api = MockBangumiEpisodeCollectionApi();
+      final tokenStorage = MockSecureTokenStorage();
+      when(() => tokenStorage.readSession()).thenAnswer(
+        (_) async => const StoredSession(
+          userId: 'u1',
+          tokens: AniTokens(
+            accessToken: 'ani',
+            refreshToken: 'ref',
+            expiresAtMillis: 9999999999999,
+            bangumiAccessToken: 'bgm-token',
+          ),
+        ),
+      );
+      when(
+        () => api.getSubjectEpisodeStatuses(1, bangumiAccessToken: 'bgm-token'),
+      ).thenAnswer((_) async => const {});
+      when(
+        () =>
+            api.putEpisodeStatus(any(), any(), bangumiAccessToken: 'bgm-token'),
+      ).thenAnswer((_) async {});
+
+      await tester.pumpWidget(
+        wrap(
+          const EpisodePlaybackSheet(
+            subjectId: 1,
+            subjectName: '目标番剧',
+            ordinalIndex: 0,
+            episode: episode,
+          ),
+          overrides: [
+            mediaSourcesProvider.overrideWithValue(const []),
+            bangumiEpisodeCollectionApiProvider.overrideWithValue(api),
+            secureTokenStorageProvider.overrideWithValue(tokenStorage),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Both 片源校准 and quick watch toggle coexist.
+      expect(find.text('片源校准'), findsOneWidget);
+      expect(find.text('标为看过'), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle_outline), findsOneWidget);
+
+      // Tap 标为看过 -> marks watched and shows solid check 已看.
+      await tester.tap(find.text('标为看过'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('已看'), findsOneWidget);
+      expect(find.byIcon(Icons.check_circle), findsOneWidget);
+      verify(
+        () => api.putEpisodeStatus(
+          1,
+          EpisodeWatchStatus.watched,
+          bangumiAccessToken: 'bgm-token',
+        ),
+      ).called(1);
+
+      // Tap 已看 -> toggles back to unwatched.
+      await tester.tap(find.text('已看'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('标为看过'), findsOneWidget);
+      verify(
+        () => api.putEpisodeStatus(
+          1,
+          EpisodeWatchStatus.unwatched,
+          bangumiAccessToken: 'bgm-token',
+        ),
+      ).called(1);
+    },
+  );
+
+  testWidgets('shows Chinese SnackBar when updating episode status fails', (
+    tester,
+  ) async {
+    final api = MockBangumiEpisodeCollectionApi();
+    final tokenStorage = MockSecureTokenStorage();
+    when(() => tokenStorage.readSession()).thenAnswer(
+      (_) async => const StoredSession(
+        userId: 'u1',
+        tokens: AniTokens(
+          accessToken: 'ani',
+          refreshToken: 'ref',
+          expiresAtMillis: 9999999999999,
+          bangumiAccessToken: 'bgm-token',
+        ),
+      ),
+    );
+    when(
+      () => api.getSubjectEpisodeStatuses(1, bangumiAccessToken: 'bgm-token'),
+    ).thenAnswer((_) async => const {});
+    when(
+      () => api.putEpisodeStatus(any(), any(), bangumiAccessToken: 'bgm-token'),
+    ).thenThrow(Exception('network error'));
+
+    await tester.pumpWidget(
+      wrap(
+        const EpisodePlaybackSheet(
+          subjectId: 1,
+          subjectName: '目标番剧',
+          ordinalIndex: 0,
+          episode: episode,
+        ),
+        overrides: [
+          mediaSourcesProvider.overrideWithValue(const []),
+          bangumiEpisodeCollectionApiProvider.overrideWithValue(api),
+          secureTokenStorageProvider.overrideWithValue(tokenStorage),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('标为看过'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('标为看过'), findsOneWidget);
+  });
 }

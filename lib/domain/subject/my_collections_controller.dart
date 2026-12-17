@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../data/subject/collection_type.dart';
 import '../../data/subject/subject_api.dart';
 import '../../data/subject/subject_image_cache_repository.dart';
@@ -8,6 +11,7 @@ import '../../data/subject/subject_models.dart';
 part 'my_collections_controller.g.dart';
 
 const _pageSize = 20;
+const _maxCoverConcurrency = 3;
 
 /// The loaded slice of the "My Collection" list plus whether another
 /// page might still be available. [hasMore] uses the standard
@@ -41,17 +45,24 @@ class MyCollectionsPage {
 /// this controller doesn't require that.
 @riverpod
 class MyCollectionsController extends _$MyCollectionsController {
+  final Set<int> _backfillAttemptedIds = <int>{};
+
   @override
   Future<MyCollectionsPage> build({required CollectionType? type}) async {
+    _backfillAttemptedIds.clear();
     final page = await ref
         .watch(subjectApiProvider)
         .getMyCollections(type: type, offset: 0, limit: _pageSize);
     final imageUrls = await _imageUrlsFor(page.items);
-    return MyCollectionsPage(
+    final result = MyCollectionsPage(
       items: page.items,
       hasMore: page.items.length >= _pageSize,
       imageUrls: imageUrls,
     );
+    unawaited(
+      Future.microtask(() => _backfillMissingCovers(page.items, imageUrls)),
+    );
+    return result;
   }
 
   /// Fetches the next page (offset = current list length) and appends
@@ -67,13 +78,114 @@ class MyCollectionsController extends _$MyCollectionsController {
           limit: _pageSize,
         );
     final newImageUrls = await _imageUrlsFor(page.items);
+    final mergedImageUrls = {...current.imageUrls, ...newImageUrls};
     state = AsyncData(
       MyCollectionsPage(
         items: [...current.items, ...page.items],
         hasMore: page.items.length >= _pageSize,
-        imageUrls: {...current.imageUrls, ...newImageUrls},
+        imageUrls: mergedImageUrls,
       ),
     );
+    unawaited(_backfillMissingCovers(page.items, mergedImageUrls));
+  }
+
+  /// Updates [subjectId]'s collection status to [targetType] and invalidates
+  /// both the current tab and [targetType] caches so neither list stays stale.
+  /// Rethrows API errors so the UI can surface a failure message.
+  Future<void> updateSubjectStatus(
+    int subjectId,
+    CollectionType targetType,
+  ) async {
+    final link = ref.keepAlive();
+    try {
+      await ref
+          .read(subjectApiProvider)
+          .updateCollection(subjectId, collectionType: targetType);
+      if (!ref.mounted) return;
+      if (targetType != type) {
+        ref.invalidate(myCollectionsControllerProvider(type: targetType));
+      }
+      if (type != null) {
+        ref.invalidate(myCollectionsControllerProvider(type: null));
+      }
+      ref.invalidateSelf();
+    } finally {
+      link.close();
+    }
+  }
+
+  /// Removes [subjectId] from the user's collection and refreshes the current
+  /// tab cache. Rethrows API errors so the UI can surface a failure message.
+  Future<void> removeSubject(int subjectId) async {
+    final link = ref.keepAlive();
+    try {
+      await ref.read(subjectApiProvider).deleteCollection(subjectId);
+      if (!ref.mounted) return;
+      if (type != null) {
+        ref.invalidate(myCollectionsControllerProvider(type: null));
+      }
+      ref.invalidateSelf();
+    } finally {
+      link.close();
+    }
+  }
+
+  Future<void> _backfillMissingCovers(
+    List<MyCollectionSubject> items,
+    Map<int, String> knownUrls,
+  ) async {
+    if (!ref.mounted) return;
+    final pendingIds = <int>[];
+    for (final item in items) {
+      final id = item.subjectId;
+      final existing = knownUrls[id];
+      if (existing != null && existing.isNotEmpty) continue;
+      if (_backfillAttemptedIds.add(id)) {
+        pendingIds.add(id);
+      }
+    }
+    if (pendingIds.isEmpty) return;
+
+    var nextIndex = 0;
+    Future<void> worker() async {
+      while (ref.mounted && nextIndex < pendingIds.length) {
+        final subjectId = pendingIds[nextIndex++];
+        String? coverUrl;
+        try {
+          coverUrl = await ref
+              .read(bangumiEpisodeCollectionApiProvider)
+              .getSubjectCoverUrl(subjectId);
+        } catch (_) {
+          coverUrl = null;
+        }
+        if (!ref.mounted || coverUrl == null || coverUrl.isEmpty) {
+          continue;
+        }
+        try {
+          await ref
+              .read(subjectImageCacheRepositoryProvider)
+              .save(subjectId, coverUrl);
+        } catch (_) {
+          // Best-effort persistence: still update in-memory UI state.
+        }
+        if (!ref.mounted) return;
+        final current = state.value;
+        if (current != null && current.imageUrls[subjectId] != coverUrl) {
+          state = AsyncData(
+            MyCollectionsPage(
+              items: current.items,
+              hasMore: current.hasMore,
+              imageUrls: {...current.imageUrls, subjectId: coverUrl},
+            ),
+          );
+        }
+      }
+    }
+
+    final workerCount = pendingIds.length < _maxCoverConcurrency
+        ? pendingIds.length
+        : _maxCoverConcurrency;
+    await Future.wait([for (var i = 0; i < workerCount; i++) worker()]);
   }
 
   /// Best-effort: a local Drift read failure here (e.g. a disk error) must
