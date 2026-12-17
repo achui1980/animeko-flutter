@@ -1,3 +1,4 @@
+import 'package:animeko_flutter/data/play/watch_history_storage.dart';
 import 'package:animeko_flutter/data/subject/collection_type.dart';
 import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
@@ -5,6 +6,8 @@ import 'package:animeko_flutter/domain/auth/auth_controller.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
 import 'package:animeko_flutter/domain/subject/my_collections_controller.dart';
 import 'package:animeko_flutter/ui/collection/my_collection_screen.dart';
+import 'package:animeko_flutter/ui/collection/watch_history_view.dart';
+import 'package:animeko_flutter/ui/common/anime_cover_card.dart';
 import 'package:animeko_flutter/ui/common/anime_list_item.dart';
 import 'package:animeko_flutter/ui/common/empty_view.dart';
 import 'package:animeko_flutter/ui/common/login_prompt_view.dart';
@@ -12,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class MockSubjectApi extends Mock implements SubjectApi {}
 
@@ -190,5 +194,174 @@ void main() {
         expect(find.byIcon(Icons.edit), findsNothing);
       },
     );
+
+    testWidgets(
+      'defaults to CollectionType.doing and supports initialType override',
+      (tester) async {
+        CollectionType? requestedType;
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authControllerProvider.overrideWith(
+                () => _FakeAuthenticatedController(),
+              ),
+              myCollectionsControllerProvider.overrideWith2((type) {
+                requestedType = type;
+                return _FakeMyCollectionsController(
+                  const MyCollectionsPage(items: [], hasMore: false),
+                );
+              }),
+            ],
+            child: const MaterialApp(home: MyCollectionScreen()),
+          ),
+        );
+        await tester.pump();
+        expect(requestedType, CollectionType.doing);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authControllerProvider.overrideWith(
+                () => _FakeAuthenticatedController(),
+              ),
+              myCollectionsControllerProvider.overrideWith2((type) {
+                requestedType = type;
+                return _FakeMyCollectionsController(
+                  const MyCollectionsPage(items: [], hasMore: false),
+                );
+              }),
+            ],
+            child: const MaterialApp(
+              home: MyCollectionScreen(initialType: CollectionType.wish),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(requestedType, CollectionType.wish);
+      },
+    );
+
+    testWidgets('shows Chinese SnackBar when status update fails', (
+      tester,
+    ) async {
+      final api = MockSubjectApi();
+      when(
+        () => api.updateCollection(
+          any(),
+          collectionType: any(named: 'collectionType'),
+        ),
+      ).thenThrow(Exception('boom'));
+      const page = MyCollectionsPage(
+        items: [
+          MyCollectionSubject(subjectId: 1, name: 'Foo', nameCn: 'Foo CN'),
+        ],
+        hasMore: false,
+      );
+
+      await tester.pumpWidget(_wrap(page, subjectApi: api));
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.edit));
+      await tester.pump();
+      await tester.tap(find.byType(PopupMenuButton<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('看过').last);
+      await tester.pumpAndSettle();
+
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(find.textContaining('失败'), findsOneWidget);
+    });
+
+    testWidgets(
+      'filters items by keyword in real time and toggles between list and poster grid views',
+      (tester) async {
+        const page = MyCollectionsPage(
+          items: [
+            MyCollectionSubject(
+              subjectId: 1,
+              name: 'Sousou no Frieren',
+              nameCn: '葬送的芙莉莲',
+            ),
+            MyCollectionSubject(
+              subjectId: 2,
+              name: 'Dungeon Meshi',
+              nameCn: '迷宫饭',
+            ),
+          ],
+          hasMore: false,
+        );
+
+        await tester.pumpWidget(_wrap(page));
+        await tester.pump();
+
+        expect(find.byType(AnimeListItem), findsNWidgets(2));
+        expect(find.byType(AnimeCoverCard), findsNothing);
+
+        // Filter by keyword
+        await tester.enterText(
+          find.byKey(const Key('collection_search_field')),
+          '芙莉莲',
+        );
+        await tester.pump();
+        expect(find.byType(AnimeListItem), findsOneWidget);
+        expect(find.text('葬送的芙莉莲'), findsOneWidget);
+        expect(find.text('迷宫饭'), findsNothing);
+
+        // Clear search
+        await tester.enterText(
+          find.byKey(const Key('collection_search_field')),
+          '',
+        );
+        await tester.pump();
+        expect(find.byType(AnimeListItem), findsNWidgets(2));
+
+        // Toggle to poster grid view
+        await tester.tap(find.byKey(const Key('collection_view_toggle')));
+        await tester.pump();
+        expect(find.byType(AnimeCoverCard), findsNWidgets(2));
+        expect(find.byType(AnimeListItem), findsNothing);
+      },
+    );
+
+    testWidgets('tapping 历史 tab displays WatchHistoryView', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = WatchHistoryStorage(prefs);
+      await storage.upsert(
+        WatchHistoryEntry(
+          subjectId: 88,
+          subjectName: '孤独摇滚',
+          episodeTitle: '第08话',
+          sourceId: 'mikan',
+          positionMs: 600000,
+          durationMs: 1200000,
+          updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authControllerProvider.overrideWith(
+              () => _FakeAuthenticatedController(),
+            ),
+            myCollectionsControllerProvider.overrideWith2(
+              (type) => _FakeMyCollectionsController(
+                const MyCollectionsPage(items: [], hasMore: false),
+              ),
+            ),
+            watchHistoryStorageProvider.overrideWith((ref) async => storage),
+          ],
+          child: const MaterialApp(home: MyCollectionScreen()),
+        ),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('历史'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(WatchHistoryView), findsOneWidget);
+      expect(find.text('孤独摇滚'), findsOneWidget);
+      expect(find.textContaining('50%'), findsOneWidget);
+    });
   });
 }

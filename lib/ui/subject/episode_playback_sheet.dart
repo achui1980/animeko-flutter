@@ -4,13 +4,24 @@ import 'package:go_router/go_router.dart';
 
 import '../../data/play/last_played_episode_storage.dart';
 import '../../data/play/source_override_storage.dart';
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../data/subject/subject_episode_models.dart';
 import '../../domain/media/media_registry.dart';
 import '../../domain/media/media_source.dart';
 import '../../domain/play/episode_source_matcher.dart';
 import '../../domain/play/subject_episodes_controller.dart';
 import '../../domain/subject/continue_watching_controller.dart';
+import '../../domain/subject/subject_episode_progress_controller.dart';
 import 'episode_source_sheet.dart' show sourceLabel;
+
+String? _formatEpisodeDuration(String? raw) {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final normalized = trimmed.startsWith('00:') && trimmed.length == 8
+      ? trimmed.substring(3)
+      : trimmed;
+  return '⏱ $normalized';
+}
 
 /// Modal bottom sheet for exactly one episode's playback sources --
 /// opened by tapping a number in `EpisodeNumberGrid`.
@@ -25,7 +36,7 @@ import 'episode_source_sheet.dart' show sourceLabel;
 /// auto-skip straight to playback). Reads live from
 /// `subjectEpisodesControllerProvider` so it auto-refreshes if the
 /// background scraper fetch is still in flight when opened.
-class EpisodePlaybackSheet extends ConsumerWidget {
+class EpisodePlaybackSheet extends ConsumerStatefulWidget {
   const EpisodePlaybackSheet({
     super.key,
     required this.subjectId,
@@ -39,18 +50,58 @@ class EpisodePlaybackSheet extends ConsumerWidget {
   final int ordinalIndex;
   final SubjectEpisode episode;
 
+  @override
+  ConsumerState<EpisodePlaybackSheet> createState() =>
+      _EpisodePlaybackSheetState();
+}
+
+class _EpisodePlaybackSheetState extends ConsumerState<EpisodePlaybackSheet> {
+  bool _descriptionExpanded = false;
+
+  @override
+  void didUpdateWidget(covariant EpisodePlaybackSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.episode.episodeId != widget.episode.episodeId) {
+      _descriptionExpanded = false;
+    }
+  }
+
   void _openCalibrationDialog(BuildContext context) {
     showDialog<void>(
       context: context,
       builder: (_) => _SourceCalibrationDialog(
-        subjectId: subjectId,
-        subjectName: subjectName,
+        subjectId: widget.subjectId,
+        subjectName: widget.subjectName,
       ),
     );
   }
 
+  Future<void> _toggleWatchStatus(bool isWatched) async {
+    final nextStatus = isWatched
+        ? EpisodeWatchStatus.unwatched
+        : EpisodeWatchStatus.watched;
+    try {
+      await ref
+          .read(
+            subjectEpisodeProgressControllerProvider(widget.subjectId).notifier,
+          )
+          .setEpisodeStatus(widget.episode.episodeId, nextStatus);
+    } on Object {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('更新单集观看状态失败，请稍后重试')));
+    }
+  }
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final subjectId = widget.subjectId;
+    final subjectName = widget.subjectName;
+    final ordinalIndex = widget.ordinalIndex;
+    final episode = widget.episode;
+    final theme = Theme.of(context);
+
     final mergedAsync = ref.watch(
       subjectEpisodesControllerProvider(
         subjectId: subjectId,
@@ -62,6 +113,18 @@ class EpisodePlaybackSheet extends ConsumerWidget {
     final overrideStorage = ref.watch(sourceOverrideStorageProvider).value;
     final sourceOffsets =
         overrideStorage?.getAllOffsets(subjectId) ?? const <String, int>{};
+
+    final progressMap =
+        ref.watch(subjectEpisodeProgressControllerProvider(subjectId)).value ??
+        const <int, EpisodeWatchStatus>{};
+    final isWatched =
+        progressMap[episode.episodeId] == EpisodeWatchStatus.watched;
+
+    final durationLabel = _formatEpisodeDuration(episode.duration);
+    final rawDescription = episode.description?.trim();
+    final description = (rawDescription != null && rawDescription.isNotEmpty)
+        ? rawDescription
+        : null;
 
     return SafeArea(
       child: Padding(
@@ -75,16 +138,76 @@ class EpisodePlaybackSheet extends ConsumerWidget {
                 Expanded(
                   child: Text(
                     episode.displayName,
-                    style: Theme.of(context).textTheme.titleMedium,
+                    style: theme.textTheme.titleMedium,
                   ),
                 ),
+                const SizedBox(width: 8),
+                if (isWatched)
+                  FilledButton.tonalIcon(
+                    key: const Key('episode_watch_toggle'),
+                    style: FilledButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => _toggleWatchStatus(true),
+                    icon: const Icon(Icons.check_circle, size: 18),
+                    label: const Text('已看'),
+                  )
+                else
+                  TextButton.icon(
+                    key: const Key('episode_watch_toggle'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: () => _toggleWatchStatus(false),
+                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    label: const Text('标为看过'),
+                  ),
+                const SizedBox(width: 4),
                 TextButton.icon(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                  ),
                   onPressed: () => _openCalibrationDialog(context),
                   icon: const Icon(Icons.tune_rounded, size: 18),
                   label: const Text('片源校准'),
                 ),
               ],
             ),
+            if (durationLabel != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  durationLabel,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ),
+            if (description != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: InkWell(
+                  key: const Key('episode_description_toggle'),
+                  borderRadius: BorderRadius.circular(6),
+                  onTap: () => setState(() {
+                    _descriptionExpanded = !_descriptionExpanded;
+                  }),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text(
+                      description,
+                      key: const Key('episode_description_text'),
+                      maxLines: _descriptionExpanded ? null : 2,
+                      overflow: _descriptionExpanded
+                          ? null
+                          : TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             const SizedBox(height: 12),
             mergedAsync.when(
               loading: () => const Padding(
