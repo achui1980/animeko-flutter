@@ -67,6 +67,14 @@ class _RecordingHomeRecommendationsController
   }
 }
 
+class _FailingHomeRecommendationsController
+    extends HomeRecommendationsController {
+  @override
+  Future<HomeRecommendationsPage> build() async {
+    throw Exception('rec offline');
+  }
+}
+
 Widget _wrap(Widget child) {
   return ProviderScope(
     overrides: [
@@ -175,46 +183,82 @@ void main() {
     },
   );
 
+  testWidgets('guest (unauthenticated) sees a login prompt instead of the '
+      'recommendations grid', (tester) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(
+            () => _FakeUnauthenticatedController(),
+          ),
+          trendingProvider.overrideWith(
+            (ref) async => const [
+              SubjectCard(
+                id: 1,
+                name: 'Foo',
+                nameCn: 'Foo',
+                imageUrl: 'https://example.com/1.png',
+              ),
+            ],
+          ),
+          homeRecommendationsControllerProvider.overrideWith(
+            () => _FakeHomeRecommendationsController(),
+          ),
+        ],
+        child: MaterialApp(home: const HomeScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    // The public "最近热门" trending carousel is unaffected...
+    expect(find.text('最近热门'), findsOneWidget);
+    expect(find.byType(TrendingCarousel), findsOneWidget);
+    // ...the auth-jwt-gated "为你推荐" section heading still shows
+    // (matching the original Animeko app's behavior)...
+    expect(find.text('为你推荐'), findsOneWidget);
+    // ...but a login prompt replaces the grid instead of a doomed-to-401
+    // fetch, and no recommendation cards are shown.
+    expect(find.text('登录后即可查看推荐内容'), findsOneWidget);
+    expect(find.byType(AnimeCoverCard), findsNothing);
+  });
+
+  testWidgets('AniMeow header uses native TextStyle without GoogleFonts', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_wrap(const HomeScreen()));
+    await tester.pump();
+
+    final titleText = tester.widget<Text>(find.text('AniMeow'));
+    expect(titleText.style?.fontFamily ?? '', isNot(contains('Fredoka')));
+    expect(titleText.style?.letterSpacing, -0.5);
+  });
+
   testWidgets(
-    'guest (unauthenticated) sees a login prompt instead of the '
-    'recommendations grid',
+    'displays localized Chinese error messages on trending and recommendation failures',
     (tester) async {
       await tester.pumpWidget(
         ProviderScope(
+          retry: (retryCount, error) => null,
           overrides: [
             authControllerProvider.overrideWith(
-              () => _FakeUnauthenticatedController(),
+              () => _FakeAuthenticatedController(),
             ),
             trendingProvider.overrideWith(
-              (ref) async => const [
-                SubjectCard(
-                  id: 1,
-                  name: 'Foo',
-                  nameCn: 'Foo',
-                  imageUrl: 'https://example.com/1.png',
-                ),
-              ],
+              (ref) => Future<List<SubjectCard>>.error(Exception('trend down')),
             ),
             homeRecommendationsControllerProvider.overrideWith(
-              () => _FakeHomeRecommendationsController(),
+              () => _FailingHomeRecommendationsController(),
             ),
           ],
-          child: MaterialApp(home: const HomeScreen()),
+          child: const MaterialApp(home: HomeScreen()),
         ),
       );
       await tester.pump();
       await tester.pump();
 
-      // The public "最近热门" trending carousel is unaffected...
-      expect(find.text('最近热门'), findsOneWidget);
-      expect(find.byType(TrendingCarousel), findsOneWidget);
-      // ...the auth-jwt-gated "为你推荐" section heading still shows
-      // (matching the original Animeko app's behavior)...
-      expect(find.text('为你推荐'), findsOneWidget);
-      // ...but a login prompt replaces the grid instead of a doomed-to-401
-      // fetch, and no recommendation cards are shown.
-      expect(find.text('登录后即可查看推荐内容'), findsOneWidget);
-      expect(find.byType(AnimeCoverCard), findsNothing);
+      expect(find.textContaining('加载热门番剧失败：'), findsOneWidget);
+      expect(find.textContaining('加载推荐失败：'), findsOneWidget);
     },
   );
 }

@@ -1,4 +1,5 @@
 import 'package:animeko_flutter/ui/common/anime_cover_card.dart';
+import 'package:animeko_flutter/ui/common/cached_anime_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -21,6 +22,7 @@ void main() {
       );
 
       expect(find.text('Frieren'), findsOneWidget);
+      expect(find.byType(CachedAnimeImage), findsOneWidget);
       final aspectRatio = tester.widget<AspectRatio>(find.byType(AspectRatio));
       expect(aspectRatio.aspectRatio, closeTo(849 / 1200, 0.0001));
     },

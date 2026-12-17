@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'cached_anime_image.dart';
+
 /// A vertical anime cover card: a `849:1200`-ratio cover image (matching
 /// the reference app's `COVER_WIDTH_TO_HEIGHT_RATIO`) with a title below,
 /// on a `surfaceContainerHigh` background and 16dp corner radius.
@@ -44,13 +46,9 @@ class AnimeCoverCard extends StatelessWidget {
                 children: [
                   ClipRRect(
                     borderRadius: BorderRadius.circular(16),
-                    child: Image.network(
-                      imageUrl,
+                    child: CachedAnimeImage(
+                      imageUrl: imageUrl,
                       fit: BoxFit.cover,
-                      errorBuilder: (context, error, stackTrace) => Container(
-                        color: colorScheme.surfaceContainerHighest,
-                        child: const Icon(Icons.image_not_supported_outlined),
-                      ),
                     ),
                   ),
                   if (scoreBadge case final score? when score.isNotEmpty)

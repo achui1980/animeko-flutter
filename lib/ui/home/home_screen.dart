@@ -1,7 +1,6 @@
 // lib/ui/home/home_screen.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 import '../../app/theme/app_spacing.dart';
 import '../../domain/auth/auth_controller.dart';
@@ -157,10 +156,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 error: (error, stack) => [
                   SliverToBoxAdapter(
                     child: ErrorRetryView(
-                      message: 'Failed to load recommendations: $error',
-                      onRetry: () => ref.invalidate(
-                        homeRecommendationsControllerProvider,
-                      ),
+                      message: '加载推荐失败：$error',
+                      onRetry: () =>
+                          ref.invalidate(homeRecommendationsControllerProvider),
                     ),
                   ),
                 ],
@@ -240,8 +238,8 @@ class _CollapsingHomeAppBar extends StatelessWidget {
           final fontSize =
               _collapsedFontSize + (_expandedFontSize - _collapsedFontSize) * t;
           final fontWeight = FontWeight.lerp(
-            FontWeight.w500,
-            FontWeight.w700,
+            FontWeight.w600,
+            FontWeight.w800,
             t,
           );
           final iconSize =
@@ -272,9 +270,10 @@ class _CollapsingHomeAppBar extends StatelessWidget {
                   children: [
                     Text(
                       'AniMeow',
-                      style: GoogleFonts.fredoka(
+                      style: TextStyle(
                         fontSize: fontSize,
                         fontWeight: fontWeight,
+                        letterSpacing: -0.5,
                       ),
                     ),
                     if (t > 0.01)
@@ -330,10 +329,8 @@ class _TrendingSection extends StatelessWidget {
         padding: EdgeInsets.all(32),
         child: Center(child: CircularProgressIndicator()),
       ),
-      error: (error, stack) => ErrorRetryView(
-        message: 'Failed to load trending: $error',
-        onRetry: onRetry,
-      ),
+      error: (error, stack) =>
+          ErrorRetryView(message: '加载热门番剧失败：$error', onRetry: onRetry),
       data: (cards) {
         if (cards.isEmpty) return const SizedBox.shrink();
         return Column(
