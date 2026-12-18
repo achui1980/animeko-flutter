@@ -921,11 +921,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _showUnsupportedCastHint() {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('当前片源不支持直接 AirPlay 投屏，请在选集面板切换至稀饭 / AGE / OmoFun 片源'),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text(
+            '当前片源不支持直接 AirPlay 投屏，请在选集面板切换至稀饭 / AGE / OmoFun 片源',
+          ),
+          action: SnackBarAction(
+            label: '切换片源',
+            onPressed: () {
+              if (!mounted) return;
+              setState(() => _drawerOpen = true);
+            },
+          ),
+        ),
+      );
   }
 
   void _toggleControls() {
@@ -1448,6 +1459,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         )
         .value;
 
+    final allSources = ref.watch(mediaSourcesProvider);
+    final currentSourceBadge = sourceLabel(
+      allSources,
+      _currentEpisode.sourceId,
+    );
     final hasPrevEpisode = _adjacentEpisode(offset: -1) != null;
     final hasNextEpisode = _adjacentEpisode(offset: 1) != null;
 
@@ -1543,6 +1559,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       .read(airPlayCastChannelProvider)
                                       .seek(value.inMilliseconds),
                                 ),
+                                onPreviousEpisode: hasPrevEpisode
+                                    ? _playPreviousEpisode
+                                    : null,
+                                onNextEpisode: hasNextEpisode
+                                    ? _playNextEpisode
+                                    : null,
+                                onOpenEpisodes: _toggleDrawer,
                               )
                             : Stack(
                                 fit: StackFit.expand,
@@ -1636,9 +1659,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       child: PlayerTopBar(
                         title:
                             '${widget.subjectName} · ${_currentEpisode.title}',
+                        sourceBadge: currentSourceBadge,
                         onBack: () => Navigator.of(context).pop(),
-                        onScreenshot: _takeScreenshot,
                         castButtonVisible: castButtonVisible,
+                        isCasting: castState.status == CastStatus.casting,
+                        castingDeviceName: castState.deviceName,
                         onUnsupportedCastTap: showUnsupportedCastHint
                             ? _showUnsupportedCastHint
                             : null,
@@ -1714,6 +1739,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                     onTrackSwitch: _showTrackSwitchSheet,
                                     videoFit: _videoFit,
                                     onVideoFitToggle: _cycleVideoFit,
+                                    onScreenshot: _takeScreenshot,
                                     downloadState: downloadState,
                                     downloadActiveCount: activeDownloadCount,
                                     onDownloadTap: () {
@@ -1761,6 +1787,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                     onDrawerToggle: _toggleDrawer,
                                     onFullscreenToggle: _toggleFullscreen,
                                     isFullscreen: _isFullscreen,
+                                    onMoreMenuVisibilityChanged: (open) {
+                                      if (!mounted) return;
+                                      setState(() => _modalSheetOpen = open);
+                                      if (open) {
+                                        _hideControlsTimer?.cancel();
+                                      } else {
+                                        _scheduleHideControls();
+                                      }
+                                    },
                                   );
                                 },
                               );

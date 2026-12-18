@@ -5,10 +5,12 @@ import 'package:flutter/material.dart';
 
 import '../download/download_badge_button.dart';
 
-/// Custom bottom bar for [PlayerScreen], providing full playback transport,
-/// episode navigation, intro skip (+85s), hover/popup volume control,
-/// playback speed, subtitle/audio track switching, aspect ratio cycling,
-/// download status, line switching, episode drawer, and fullscreen toggle.
+enum _MoreMenuAction { screenshot, videoFit, download }
+
+/// Custom bottom bar for [PlayerScreen], organized into clear visual zones:
+/// - Left: core transport (`上一集`, prominent `播放/暂停`, `下一集`, `音量`, `+85s`)
+/// - Right: labeled high-frequency pills (`倍速`, `字幕`, conditional `线路`, `选集`),
+///   `•••` overflow menu (`截图保存`, `画面比例`, `离线缓存`), and far-right `全屏`.
 ///
 /// Purely prop-driven so it is testable without a real `Player` or
 /// Riverpod `ProviderScope`.
@@ -34,6 +36,7 @@ class PlayerBottomBar extends StatefulWidget {
     this.onVolumeChanged,
     this.videoFit = BoxFit.contain,
     this.onVideoFitToggle,
+    this.onScreenshot,
     required this.downloadState,
     required this.downloadActiveCount,
     required this.onDownloadTap,
@@ -41,6 +44,7 @@ class PlayerBottomBar extends StatefulWidget {
     required this.onDrawerToggle,
     required this.onFullscreenToggle,
     required this.isFullscreen,
+    this.onMoreMenuVisibilityChanged,
   });
 
   final bool isPlaying;
@@ -62,6 +66,7 @@ class PlayerBottomBar extends StatefulWidget {
   final ValueChanged<double>? onVolumeChanged;
   final BoxFit videoFit;
   final VoidCallback? onVideoFitToggle;
+  final VoidCallback? onScreenshot;
   final DownloadButtonState downloadState;
   final int downloadActiveCount;
   final VoidCallback onDownloadTap;
@@ -69,6 +74,7 @@ class PlayerBottomBar extends StatefulWidget {
   final VoidCallback onDrawerToggle;
   final VoidCallback onFullscreenToggle;
   final bool isFullscreen;
+  final ValueChanged<bool>? onMoreMenuVisibilityChanged;
 
   static String fitLabel(BoxFit fit) => switch (fit) {
     BoxFit.cover => '铺满裁切',
@@ -114,9 +120,10 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
   }
 
   String _formatDuration(Duration value) {
-    final hours = value.inHours;
-    final minutes = value.inMinutes.remainder(60).toString().padLeft(2, '0');
-    final seconds = value.inSeconds.remainder(60).toString().padLeft(2, '0');
+    final safe = value.isNegative ? Duration.zero : value;
+    final hours = safe.inHours;
+    final minutes = safe.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final seconds = safe.inSeconds.remainder(60).toString().padLeft(2, '0');
     if (hours > 0) {
       return '$hours:$minutes:$seconds';
     }
@@ -125,18 +132,43 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
 
   IconData _volumeIcon(double effectiveVolume) {
     if (widget.isMuted || effectiveVolume <= 0) {
-      return Icons.volume_off;
+      return Icons.volume_off_rounded;
     }
     if (effectiveVolume < 50) {
-      return Icons.volume_down;
+      return Icons.volume_down_rounded;
     }
-    return Icons.volume_up;
+    return Icons.volume_up_rounded;
   }
 
   IconData _fitIcon(BoxFit fit) => switch (fit) {
-    BoxFit.cover => Icons.crop_free,
-    BoxFit.fill => Icons.settings_overscan,
+    BoxFit.cover => Icons.crop_free_rounded,
+    BoxFit.fill => Icons.settings_overscan_rounded,
     _ => Icons.aspect_ratio_rounded,
+  };
+
+  String _downloadStatusLabel() => switch (widget.downloadState) {
+    DownloadButtonState.downloading => '下载中 (${widget.downloadActiveCount})',
+    DownloadButtonState.queued => '排队中 (${widget.downloadActiveCount})',
+    DownloadButtonState.completed => '已缓存',
+    DownloadButtonState.idle =>
+      widget.downloadActiveCount > 0
+          ? '下载中 (${widget.downloadActiveCount})'
+          : '缓存本集',
+  };
+
+  IconData _downloadStatusIcon() => switch (widget.downloadState) {
+    DownloadButtonState.downloading => Icons.downloading_rounded,
+    DownloadButtonState.queued => Icons.schedule_rounded,
+    DownloadButtonState.completed => Icons.download_done_rounded,
+    DownloadButtonState.idle => Icons.download_outlined,
+  };
+
+  Color? _downloadBadgeDotColor() => switch (widget.downloadState) {
+    DownloadButtonState.downloading ||
+    DownloadButtonState.queued => const Color(0xFF0A84FF),
+    DownloadButtonState.completed => const Color(0xFF30D158),
+    DownloadButtonState.idle =>
+      widget.downloadActiveCount > 0 ? const Color(0xFF0A84FF) : null,
   };
 
   Widget _buildVolumeSlider(double effectiveVolume) {
@@ -147,7 +179,7 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
         overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
       ),
       child: SizedBox(
-        width: 88,
+        width: 84,
         child: Slider(
           key: const Key('volume-slider'),
           min: 0.0,
@@ -257,6 +289,176 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
     );
   }
 
+  Widget _buildLabeledPill({
+    required Key buttonKey,
+    required IconData icon,
+    required String label,
+    required String tooltip,
+    required bool showLabel,
+    required VoidCallback? onPressed,
+  }) {
+    final enabled = onPressed != null;
+    final fgColor = enabled ? Colors.white : Colors.white38;
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.white.withValues(alpha: enabled ? 0.1 : 0.04),
+        borderRadius: BorderRadius.circular(15),
+        child: InkWell(
+          key: buttonKey,
+          borderRadius: BorderRadius.circular(15),
+          onTap: onPressed,
+          child: Container(
+            height: 30,
+            padding: EdgeInsets.symmetric(horizontal: showLabel ? 10 : 8),
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 16, color: fgColor),
+                if (showLabel) ...[
+                  const SizedBox(width: 4),
+                  Text(
+                    label,
+                    style: TextStyle(
+                      color: fgColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildMoreMenuButton() {
+    final badgeColor = _downloadBadgeDotColor();
+
+    return PopupMenuButton<_MoreMenuAction>(
+      key: const Key('player-more-menu-button'),
+      tooltip: '更多操作',
+      position: PopupMenuPosition.over,
+      onOpened: () => widget.onMoreMenuVisibilityChanged?.call(true),
+      onCanceled: () => widget.onMoreMenuVisibilityChanged?.call(false),
+      onSelected: (action) {
+        widget.onMoreMenuVisibilityChanged?.call(false);
+        switch (action) {
+          case _MoreMenuAction.screenshot:
+            widget.onScreenshot?.call();
+          case _MoreMenuAction.videoFit:
+            widget.onVideoFitToggle?.call();
+          case _MoreMenuAction.download:
+            widget.onDownloadTap();
+        }
+      },
+      itemBuilder: (context) => [
+        if (widget.onScreenshot != null)
+          const PopupMenuItem<_MoreMenuAction>(
+            key: Key('more-action-screenshot'),
+            value: _MoreMenuAction.screenshot,
+            child: Row(
+              children: [
+                Icon(Icons.camera_alt_outlined, size: 18),
+                SizedBox(width: 10),
+                Text('截图保存'),
+              ],
+            ),
+          ),
+        if (widget.onVideoFitToggle != null)
+          PopupMenuItem<_MoreMenuAction>(
+            key: const Key('more-action-video-fit'),
+            value: _MoreMenuAction.videoFit,
+            child: Row(
+              children: [
+                Icon(_fitIcon(widget.videoFit), size: 18),
+                const SizedBox(width: 10),
+                const Expanded(child: Text('画面比例')),
+                const SizedBox(width: 12),
+                Text(
+                  PlayerBottomBar.fitLabel(widget.videoFit),
+                  style: const TextStyle(color: Colors.white60, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        PopupMenuItem<_MoreMenuAction>(
+          key: const Key('more-action-download'),
+          value: _MoreMenuAction.download,
+          child: Row(
+            children: [
+              Icon(_downloadStatusIcon(), size: 18),
+              const SizedBox(width: 10),
+              const Expanded(child: Text('离线缓存')),
+              const SizedBox(width: 12),
+              Text(
+                _downloadStatusLabel(),
+                style: const TextStyle(color: Colors.white60, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      ],
+      child: Container(
+        height: 30,
+        width: 34,
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(15),
+        ),
+        alignment: Alignment.center,
+        child: Stack(
+          clipBehavior: Clip.none,
+          children: [
+            const Icon(Icons.more_horiz_rounded, size: 18, color: Colors.white),
+            if (badgeColor != null)
+              Positioned(
+                right: -4,
+                top: -4,
+                child:
+                    widget.downloadActiveCount > 0 &&
+                        (widget.downloadState ==
+                                DownloadButtonState.downloading ||
+                            widget.downloadState == DownloadButtonState.queued)
+                    ? Container(
+                        key: const Key('more-menu-download-badge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 0.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: badgeColor,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          '${widget.downloadActiveCount}',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      )
+                    : Container(
+                        key: const Key('more-menu-download-badge'),
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: badgeColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final durationMs = widget.duration.inMilliseconds;
@@ -266,19 +468,25 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
         : 0.0;
 
     return Container(
-      color: Colors.black54,
-      padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Colors.transparent, Color(0x99000000), Color(0xDD000000)],
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(10, 8, 10, 6),
       child: SafeArea(
         top: false,
         child: LayoutBuilder(
           builder: (context, constraints) {
             final isWide = constraints.maxWidth >= 720;
-            final isUltraCompact = constraints.maxWidth < 430;
+            final isCompactScroll = constraints.maxWidth < 560;
             final iconButtonStyle = IconButton.styleFrom(
               foregroundColor: Colors.white,
               disabledForegroundColor: Colors.white38,
-              padding: EdgeInsets.all(isWide ? 7 : 5),
-              minimumSize: Size(isWide ? 38 : 32, isWide ? 38 : 32),
+              padding: EdgeInsets.all(isWide ? 6 : 5),
+              minimumSize: Size(isWide ? 36 : 32, isWide ? 36 : 32),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             );
 
@@ -288,16 +496,33 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                 tooltip: '上一集 ([)',
                 onPressed: widget.onPreviousEpisode,
               ),
-              IconButton(
-                icon: Icon(widget.isPlaying ? Icons.pause : Icons.play_arrow),
-                tooltip: widget.isPlaying ? '暂停' : '播放',
-                onPressed: widget.onPlayPause,
+              const SizedBox(width: 2),
+              Material(
+                color: Colors.white.withValues(alpha: 0.16),
+                shape: const CircleBorder(),
+                child: IconButton(
+                  key: const Key('play-pause-button'),
+                  icon: Icon(
+                    widget.isPlaying
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                    size: isWide ? 22 : 20,
+                  ),
+                  tooltip: widget.isPlaying ? '暂停' : '播放',
+                  onPressed: widget.onPlayPause,
+                ),
               ),
+              const SizedBox(width: 2),
               IconButton(
                 icon: const Icon(Icons.skip_next_rounded),
                 tooltip: '下一集 (])',
                 onPressed: widget.onNextEpisode,
               ),
+              if (widget.showVolumeControl) ...[
+                const SizedBox(width: 2),
+                _buildVolumeControl(isWide: isWide),
+              ],
+              const SizedBox(width: 4),
               Tooltip(
                 message: '跳过片头 +85s (S)',
                 child: TextButton(
@@ -306,11 +531,15 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                   style: TextButton.styleFrom(
                     foregroundColor: Colors.white,
                     disabledForegroundColor: Colors.white38,
+                    backgroundColor: Colors.white.withValues(alpha: 0.08),
                     padding: EdgeInsets.symmetric(
-                      horizontal: isWide ? 8 : 6,
+                      horizontal: isWide ? 10 : 7,
                       vertical: 4,
                     ),
                     minimumSize: const Size(0, 30),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(15),
+                    ),
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   child: Text(
@@ -322,13 +551,20 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                   ),
                 ),
               ),
-              if (widget.showVolumeControl) _buildVolumeControl(isWide: isWide),
             ];
 
             final rightCluster = <Widget>[
               PopupMenuButton<double>(
+                key: const Key('speed-pill-button'),
                 tooltip: '播放速度',
-                onSelected: widget.onSpeedSelected,
+                position: PopupMenuPosition.over,
+                onOpened: () => widget.onMoreMenuVisibilityChanged?.call(true),
+                onCanceled: () =>
+                    widget.onMoreMenuVisibilityChanged?.call(false),
+                onSelected: (speed) {
+                  widget.onMoreMenuVisibilityChanged?.call(false);
+                  widget.onSpeedSelected(speed);
+                },
                 itemBuilder: (context) => [
                   for (final speed in widget.speedOptions)
                     PopupMenuItem<double>(
@@ -336,46 +572,60 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                       child: Text('${speed}x'),
                     ),
                 ],
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: isWide ? 8 : 5),
+                child: Container(
+                  height: 30,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(15),
+                  ),
+                  alignment: Alignment.center,
                   child: Text(
                     '${widget.currentSpeed}x',
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 12,
-                      fontWeight: FontWeight.bold,
+                      fontWeight: FontWeight.w700,
                     ),
                   ),
                 ),
               ),
-              IconButton(
-                icon: const Icon(Icons.subtitles_outlined),
+              const SizedBox(width: 6),
+              _buildLabeledPill(
+                buttonKey: const Key('track-pill-button'),
+                icon: Icons.subtitles_outlined,
+                label: '字幕',
                 tooltip: '字幕/音轨',
+                showLabel: isWide,
                 onPressed: widget.onTrackSwitch,
               ),
-              IconButton(
-                key: const Key('video-fit-button'),
-                icon: Icon(_fitIcon(widget.videoFit)),
-                tooltip: '画面比例: ${PlayerBottomBar.fitLabel(widget.videoFit)}',
-                onPressed: widget.onVideoFitToggle,
-              ),
-              DownloadBadgeButton(
-                downloadState: widget.downloadState,
-                activeCount: widget.downloadActiveCount,
-                onTap: widget.onDownloadTap,
-                iconColor: Colors.white,
-              ),
-              IconButton(
-                icon: const Icon(Icons.alt_route),
-                tooltip: '线路',
-                onPressed: widget.onLineSwitch,
-              ),
-              IconButton(
-                icon: const Icon(Icons.playlist_play),
+              if (widget.onLineSwitch != null) ...[
+                const SizedBox(width: 6),
+                _buildLabeledPill(
+                  buttonKey: const Key('line-pill-button'),
+                  icon: Icons.alt_route_rounded,
+                  label: '线路',
+                  tooltip: '切换线路',
+                  showLabel: isWide,
+                  onPressed: widget.onLineSwitch,
+                ),
+              ],
+              const SizedBox(width: 6),
+              _buildLabeledPill(
+                buttonKey: const Key('drawer-pill-button'),
+                icon: Icons.playlist_play_rounded,
+                label: '选集',
                 tooltip: '选集',
+                showLabel: isWide,
                 onPressed: widget.onDrawerToggle,
               ),
+              const SizedBox(width: 8),
+              Container(width: 1, height: 18, color: Colors.white24),
+              const SizedBox(width: 8),
+              _buildMoreMenuButton(),
+              const SizedBox(width: 4),
               IconButton(
+                key: const Key('fullscreen-button'),
                 icon: Icon(
                   widget.isFullscreen
                       ? Icons.fullscreen_exit
@@ -431,13 +681,13 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                       ),
                     ],
                   ),
-                  if (isUltraCompact)
+                  if (isCompactScroll)
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: Row(
                         children: [
                           ...leftCluster,
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 12),
                           ...rightCluster,
                         ],
                       ),

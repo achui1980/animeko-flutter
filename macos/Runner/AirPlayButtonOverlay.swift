@@ -12,7 +12,11 @@ import AppKit
 /// 2. `FlutterViewWrapper` on macOS has `isFlipped == false` (bottom-left origin),
 ///    whereas Flutter's `RenderBox.localToGlobal` reports top-left coordinates.
 ///    We flip `y` (`flutterView.bounds.height - y - height`) when `!flutterView.isFlipped`.
-/// 3. While the system AirPlay route-picking popover is open, we keep the child
+/// 3. Flutter renders the visual AirPlay capsule (`[AirPlay 投屏]` / `[投屏中 · 设备]`),
+///    while `routePickerView` spans the full capsule bounds at `alphaValue = 0.015`
+///    (non-zero so AppKit hit-testing and `_hasInvisibleAncestor` remain active) so
+///    clicking anywhere on the capsule opens the native AirPlay popover.
+/// 4. While the system AirPlay route-picking popover is open, we keep the child
 ///    window ordered in and notify Flutter via `AVRoutePickerViewDelegate` so the
 ///    3-second player controls auto-hide timer does not tear down the popover.
 final class AirPlayButtonOverlay: NSObject, AVRoutePickerViewDelegate {
@@ -33,15 +37,12 @@ final class AirPlayButtonOverlay: NSObject, AVRoutePickerViewDelegate {
     self.parentWindow = parentWindow
     self.flutterView = flutterView
 
-    let initialFrame = NSRect(x: 0, y: 0, width: 44, height: 44)
+    let initialFrame = NSRect(x: 0, y: 0, width: 116, height: 34)
 
     routePickerView = AVRoutePickerView(frame: initialFrame)
     routePickerView.player = player
     routePickerView.isRoutePickerButtonBordered = false
-    routePickerView.setRoutePickerButtonColor(.white, for: .normal)
-    routePickerView.setRoutePickerButtonColor(.systemBlue, for: .active)
-    routePickerView.setRoutePickerButtonColor(.systemBlue, for: .activeHighlighted)
-    routePickerView.setRoutePickerButtonColor(NSColor.white.withAlphaComponent(0.75), for: .normalHighlighted)
+    routePickerView.alphaValue = 0.015
     routePickerView.toolTip = "AirPlay 投屏"
 
     containerView = NSView(frame: initialFrame)
@@ -127,14 +128,7 @@ final class AirPlayButtonOverlay: NSObject, AVRoutePickerViewDelegate {
 
     let bounds = NSRect(origin: .zero, size: screenRect.size)
     containerView.frame = bounds
-    let pickerWidth: CGFloat = min(28, bounds.width)
-    let pickerHeight: CGFloat = min(28, bounds.height)
-    routePickerView.frame = NSRect(
-      x: (bounds.width - pickerWidth) / 2,
-      y: (bounds.height - pickerHeight) / 2,
-      width: pickerWidth,
-      height: pickerHeight
-    )
+    routePickerView.frame = bounds
   }
 
   private func updateWindowVisibility() {

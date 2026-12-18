@@ -578,19 +578,25 @@ void main() {
       await tester.pump();
       expect(fakePlatform.state.volume, 100.0);
 
-      // Aspect ratio cycles contain -> cover -> fill -> contain.
-      await tester.tap(find.byKey(const Key('video-fit-button')));
-      await tester.pump();
+      // Aspect ratio cycles contain -> cover -> fill -> contain via More menu.
+      Future<void> tapVideoFitInMoreMenu() async {
+        await tester.tap(find.byKey(const Key('player-more-menu-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.tap(find.byKey(const Key('more-action-video-fit')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+
+      await tapVideoFitInMoreMenu();
       expect(observedVideoFits.last, BoxFit.cover);
-      await tester.tap(find.byKey(const Key('video-fit-button')));
-      await tester.pump();
+      await tapVideoFitInMoreMenu();
       expect(observedVideoFits.last, BoxFit.fill);
-      await tester.tap(find.byKey(const Key('video-fit-button')));
-      await tester.pump();
+      await tapVideoFitInMoreMenu();
       expect(observedVideoFits.last, BoxFit.contain);
 
-      // Subtitle/Audio button opens TrackSwitchSheet.
-      await tester.tap(find.byIcon(Icons.subtitles_outlined));
+      // Subtitle/Audio pill opens TrackSwitchSheet.
+      await tester.tap(find.byKey(const Key('track-pill-button')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 250));
       expect(find.byType(TrackSwitchSheet), findsOneWidget);
@@ -621,12 +627,12 @@ void main() {
       );
 
       expect(mouseRegion().cursor, SystemMouseCursors.basic);
-      expect(find.byKey(const Key('video-fit-button')), findsOneWidget);
+      expect(find.byKey(const Key('player-more-menu-button')), findsOneWidget);
 
       // Let 3 seconds elapse -> controls hide & cursor becomes none!
       await tester.pump(const Duration(seconds: 3));
       expect(mouseRegion().cursor, SystemMouseCursors.none);
-      expect(find.byKey(const Key('video-fit-button')), findsNothing);
+      expect(find.byKey(const Key('player-more-menu-button')), findsNothing);
 
       // Move mouse -> controls wake up & cursor becomes basic!
       final gesture = await tester.createGesture(kind: PointerDeviceKind.mouse);
@@ -636,7 +642,7 @@ void main() {
       await tester.pump();
 
       expect(mouseRegion().cursor, SystemMouseCursors.basic);
-      expect(find.byKey(const Key('video-fit-button')), findsOneWidget);
+      expect(find.byKey(const Key('player-more-menu-button')), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
@@ -751,11 +757,17 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
 
       await tester.runAsync(() async {
-        await tester.tap(find.byIcon(Icons.camera_alt));
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await tester.tap(find.byKey(const Key('player-more-menu-button')));
       });
       await tester.pump();
-      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 250));
+
+      await tester.runAsync(() async {
+        await tester.tap(find.byKey(const Key('more-action-screenshot')));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+      });
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('暂未支持保存截图'), findsNothing);
       expect(find.textContaining('AniMeow_Screenshot_'), findsOneWidget);
@@ -813,6 +825,7 @@ void main() {
 
       // Local player opens local file, while AirPlay pre-stages the castable network candidate!
       expect(castChannel.preparedUrls, ['https://cdn.example.com/ep1.m3u8']);
+      expect(find.text('AirPlay 投屏'), findsOneWidget);
 
       // Opening the native AirPlay picker prevents the 3s auto-hide timer from hiding PlayerTopBar.
       castChannel.controller.add(
@@ -823,7 +836,7 @@ void main() {
       expect(find.byIcon(Icons.arrow_back), findsOneWidget);
 
       // Selecting an AirPlay device activates casting with the network URL (not /tmp/ep1.mp4)
-      // and keeps PlayerTopBar visible past 3s so user can disconnect anytime.
+      // and keeps PlayerTopBar visible past 3s with active device capsule.
       castChannel.controller.add(
         const CastEvent(type: CastEventType.pickerClosed),
       );
@@ -834,6 +847,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       expect(castChannel.startedUrls, ['https://cdn.example.com/ep1.m3u8']);
       expect(find.text('正在投屏到 客厅电视'), findsOneWidget);
+      expect(find.text('投屏中 · 客厅电视'), findsOneWidget);
 
       await tester.pump(const Duration(seconds: 4));
       expect(find.byIcon(Icons.arrow_back), findsOneWidget);
@@ -858,7 +872,7 @@ void main() {
   );
 
   testWidgets(
-    'shows unsupported-cast button and explanatory SnackBar when current source is not castable on macOS',
+    'shows unsupported-cast capsule and SnackBar with quick source-drawer action on macOS',
     (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
       await tester.pumpWidget(buildHarness(initialEpisode: ep1));
@@ -867,10 +881,18 @@ void main() {
 
       final unsupportedBtn = find.byKey(const Key('unsupported-cast-button'));
       expect(unsupportedBtn, findsOneWidget);
+      expect(find.text('不可投屏'), findsOneWidget);
 
       await tester.tap(unsupportedBtn);
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
       expect(find.textContaining('不支持直接 AirPlay 投屏'), findsOneWidget);
+      expect(find.text('切换片源'), findsOneWidget);
+
+      await tester.tap(find.text('切换片源'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+      expect(find.text('选集'), findsWidgets);
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

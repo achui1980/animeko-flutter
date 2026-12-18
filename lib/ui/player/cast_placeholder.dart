@@ -1,13 +1,10 @@
 import 'package:flutter/material.dart';
 
 /// Shown in place of the local `media_kit` video while
-/// `CastController`'s state has a casting status (see
-/// `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §5,
-/// the `PlayerScreen` 改动 bullet). Play/pause/seek here are forwarded
-/// to the native cast `AVPlayer` by `PlayerScreen`, not applied to the
-/// local player.
-///
-/// Purely prop-driven, mirroring the bottom bar's testable shape.
+/// `CastController`'s state has a casting status. Play/pause/seek and episode
+/// switches here are forwarded to the remote cast session by `PlayerScreen`
+/// while the top-right `投屏中` capsule handles switching or disconnecting the
+/// AirPlay receiver.
 class CastPlaceholder extends StatelessWidget {
   const CastPlaceholder({
     super.key,
@@ -17,6 +14,9 @@ class CastPlaceholder extends StatelessWidget {
     required this.duration,
     required this.onPlayPause,
     required this.onSeek,
+    this.onPreviousEpisode,
+    this.onNextEpisode,
+    this.onOpenEpisodes,
   });
 
   final String deviceName;
@@ -25,6 +25,9 @@ class CastPlaceholder extends StatelessWidget {
   final Duration duration;
   final VoidCallback onPlayPause;
   final ValueChanged<Duration> onSeek;
+  final VoidCallback? onPreviousEpisode;
+  final VoidCallback? onNextEpisode;
+  final VoidCallback? onOpenEpisodes;
 
   @override
   Widget build(BuildContext context) {
@@ -32,42 +35,114 @@ class CastPlaceholder extends StatelessWidget {
     return Container(
       color: Colors.black,
       alignment: Alignment.center,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const Icon(Icons.cast_connected, color: Colors.white, size: 64),
-          const SizedBox(height: 16),
-          Text(
-            '正在投屏到 $deviceName',
-            style: const TextStyle(color: Colors.white, fontSize: 18),
-          ),
-          const SizedBox(height: 24),
-          IconButton(
-            icon: Icon(
-              isPlaying ? Icons.pause : Icons.play_arrow,
-              color: Colors.white,
-              size: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: const Color(0xFF0A84FF).withValues(alpha: 0.16),
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: const Color(0xFF0A84FF).withValues(alpha: 0.45),
+                ),
+              ),
+              child: const Icon(
+                Icons.cast_connected_rounded,
+                color: Color(0xFF64D2FF),
+                size: 36,
+              ),
             ),
-            tooltip: isPlaying ? '暂停' : '播放',
-            onPressed: onPlayPause,
-          ),
-          SizedBox(
-            width: 320,
-            child: Slider(
-              value: durationMs > 0
-                  ? position.inMilliseconds.clamp(0, durationMs).toDouble()
-                  : 0,
-              max: durationMs > 0 ? durationMs.toDouble() : 1,
-              onChanged: durationMs > 0
-                  ? (value) => onSeek(Duration(milliseconds: value.round()))
-                  : null,
+            const SizedBox(height: 16),
+            Text(
+              '正在投屏到 $deviceName',
+              style: const TextStyle(
+                color: Colors.white,
+                fontSize: 18,
+                fontWeight: FontWeight.w600,
+              ),
+              textAlign: TextAlign.center,
             ),
-          ),
-          Text(
-            '${_formatDuration(position)} / ${_formatDuration(duration)}',
-            style: const TextStyle(color: Colors.white70, fontSize: 13),
-          ),
-        ],
+            const SizedBox(height: 6),
+            const Text(
+              '点击右上角「投屏中」胶囊可切换设备或结束投屏',
+              style: TextStyle(color: Colors.white54, fontSize: 12.5),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 20),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.skip_previous_rounded, size: 28),
+                  color: Colors.white,
+                  disabledColor: Colors.white30,
+                  tooltip: '上一集 ([)',
+                  onPressed: onPreviousEpisode,
+                ),
+                const SizedBox(width: 12),
+                Material(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  shape: const CircleBorder(),
+                  child: IconButton(
+                    iconSize: 34,
+                    padding: const EdgeInsets.all(12),
+                    icon: Icon(
+                      isPlaying ? Icons.pause : Icons.play_arrow,
+                      color: Colors.white,
+                    ),
+                    tooltip: isPlaying ? '暂停' : '播放',
+                    onPressed: onPlayPause,
+                  ),
+                ),
+                const SizedBox(width: 12),
+                IconButton(
+                  icon: const Icon(Icons.skip_next_rounded, size: 28),
+                  color: Colors.white,
+                  disabledColor: Colors.white30,
+                  tooltip: '下一集 (])',
+                  onPressed: onNextEpisode,
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Slider(
+                value: durationMs > 0
+                    ? position.inMilliseconds.clamp(0, durationMs).toDouble()
+                    : 0,
+                max: durationMs > 0 ? durationMs.toDouble() : 1,
+                onChanged: durationMs > 0
+                    ? (value) => onSeek(Duration(milliseconds: value.round()))
+                    : null,
+              ),
+            ),
+            Text(
+              '${_formatDuration(position)} / ${_formatDuration(duration)}',
+              style: const TextStyle(color: Colors.white70, fontSize: 13),
+            ),
+            if (onOpenEpisodes != null) ...[
+              const SizedBox(height: 16),
+              OutlinedButton.icon(
+                onPressed: onOpenEpisodes,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 8,
+                  ),
+                ),
+                icon: const Icon(Icons.playlist_play_rounded, size: 18),
+                label: const Text('选集 / 换源'),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

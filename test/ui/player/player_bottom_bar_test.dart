@@ -26,6 +26,7 @@ void main() {
     ValueChanged<double>? onVolumeChanged,
     BoxFit videoFit = BoxFit.contain,
     VoidCallback? onVideoFitToggle,
+    VoidCallback? onScreenshot,
     DownloadButtonState downloadState = DownloadButtonState.idle,
     int downloadActiveCount = 0,
     VoidCallback? onDownloadTap,
@@ -36,33 +37,37 @@ void main() {
   }) {
     return MaterialApp(
       home: Scaffold(
-        body: PlayerBottomBar(
-          isPlaying: isPlaying,
-          position: position,
-          duration: duration,
-          onPlayPause: onPlayPause ?? () {},
-          onPreviousEpisode: onPreviousEpisode,
-          onNextEpisode: onNextEpisode,
-          onSkipIntro: onSkipIntro,
-          onSeek: onSeek ?? (_) {},
-          currentSpeed: currentSpeed,
-          speedOptions: const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
-          onSpeedSelected: onSpeedSelected ?? (_) {},
-          onTrackSwitch: onTrackSwitch,
-          showVolumeControl: showVolumeControl,
-          volume: volume,
-          isMuted: isMuted,
-          onToggleMute: onToggleMute,
-          onVolumeChanged: onVolumeChanged,
-          videoFit: videoFit,
-          onVideoFitToggle: onVideoFitToggle,
-          downloadState: downloadState,
-          downloadActiveCount: downloadActiveCount,
-          onDownloadTap: onDownloadTap ?? () {},
-          onLineSwitch: onLineSwitch,
-          onDrawerToggle: onDrawerToggle ?? () {},
-          onFullscreenToggle: onFullscreenToggle ?? () {},
-          isFullscreen: isFullscreen,
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: PlayerBottomBar(
+            isPlaying: isPlaying,
+            position: position,
+            duration: duration,
+            onPlayPause: onPlayPause ?? () {},
+            onPreviousEpisode: onPreviousEpisode,
+            onNextEpisode: onNextEpisode,
+            onSkipIntro: onSkipIntro,
+            onSeek: onSeek ?? (_) {},
+            currentSpeed: currentSpeed,
+            speedOptions: const [0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+            onSpeedSelected: onSpeedSelected ?? (_) {},
+            onTrackSwitch: onTrackSwitch,
+            showVolumeControl: showVolumeControl,
+            volume: volume,
+            isMuted: isMuted,
+            onToggleMute: onToggleMute,
+            onVolumeChanged: onVolumeChanged,
+            videoFit: videoFit,
+            onVideoFitToggle: onVideoFitToggle,
+            onScreenshot: onScreenshot,
+            downloadState: downloadState,
+            downloadActiveCount: downloadActiveCount,
+            onDownloadTap: onDownloadTap ?? () {},
+            onLineSwitch: onLineSwitch,
+            onDrawerToggle: onDrawerToggle ?? () {},
+            onFullscreenToggle: onFullscreenToggle ?? () {},
+            isFullscreen: isFullscreen,
+          ),
         ),
       ),
     );
@@ -72,17 +77,17 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(buildBar(isPlaying: false));
-    expect(find.byIcon(Icons.play_arrow), findsOneWidget);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsOneWidget);
 
     await tester.pumpWidget(buildBar(isPlaying: true));
-    expect(find.byIcon(Icons.pause), findsOneWidget);
+    expect(find.byIcon(Icons.pause_rounded), findsOneWidget);
   });
 
   testWidgets('tapping play/pause invokes onPlayPause', (tester) async {
     var tapped = false;
     await tester.pumpWidget(buildBar(onPlayPause: () => tapped = true));
 
-    await tester.tap(find.byIcon(Icons.play_arrow));
+    await tester.tap(find.byKey(const Key('play-pause-button')));
 
     expect(tapped, isTrue);
   });
@@ -114,7 +119,7 @@ void main() {
     expect(seekedTo, isNotNull);
   });
 
-  testWidgets('selecting a speed from the popup invokes onSpeedSelected', (
+  testWidgets('selecting a speed from the speed pill invokes onSpeedSelected', (
     tester,
   ) async {
     double? selectedSpeed;
@@ -124,7 +129,7 @@ void main() {
 
     expect(find.text('1.0x'), findsOneWidget);
 
-    await tester.tap(find.text('1.0x'));
+    await tester.tap(find.byKey(const Key('speed-pill-button')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('2.0x').last);
     await tester.pumpAndSettle();
@@ -132,154 +137,132 @@ void main() {
     expect(selectedSpeed, 2.0);
   });
 
-  testWidgets('shows the line-switch icon when onLineSwitch is provided', (
+  testWidgets(
+    'hides line pill when single-line (onLineSwitch == null) and shows labeled pill when multi-line',
+    (tester) async {
+      await tester.pumpWidget(buildBar());
+      expect(find.byKey(const Key('line-pill-button')), findsNothing);
+
+      var tapped = false;
+      await tester.pumpWidget(buildBar(onLineSwitch: () => tapped = true));
+      expect(find.byKey(const Key('line-pill-button')), findsOneWidget);
+      expect(find.text('线路'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('line-pill-button')));
+      expect(tapped, isTrue);
+    },
+  );
+
+  testWidgets('tapping labeled 选集 and 字幕 pills invoke callbacks', (
     tester,
   ) async {
-    await tester.pumpWidget(buildBar(onLineSwitch: () {}));
-
-    expect(find.byIcon(Icons.alt_route), findsOneWidget);
-  });
-
-  testWidgets('tapping the line-switch icon invokes onLineSwitch', (
-    tester,
-  ) async {
-    var tapped = false;
-    await tester.pumpWidget(buildBar(onLineSwitch: () => tapped = true));
-
-    await tester.tap(find.byIcon(Icons.alt_route));
-
-    expect(tapped, isTrue);
-  });
-
-  testWidgets('line-switch icon button is disabled when onLineSwitch is null', (
-    tester,
-  ) async {
-    await tester.pumpWidget(buildBar());
-
-    final button = tester.widget<IconButton>(
-      find.ancestor(
-        of: find.byIcon(Icons.alt_route),
-        matching: find.byType(IconButton),
+    var drawerTapped = false;
+    var trackTapped = false;
+    await tester.pumpWidget(
+      buildBar(
+        onDrawerToggle: () => drawerTapped = true,
+        onTrackSwitch: () => trackTapped = true,
       ),
     );
 
-    expect(button.onPressed, isNull);
+    expect(find.text('选集'), findsOneWidget);
+    expect(find.text('字幕'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('drawer-pill-button')));
+    await tester.tap(find.byKey(const Key('track-pill-button')));
+
+    expect(drawerTapped, isTrue);
+    expect(trackTapped, isTrue);
   });
 
-  testWidgets('tapping the drawer icon invokes onDrawerToggle', (tester) async {
-    var tapped = false;
-    await tester.pumpWidget(buildBar(onDrawerToggle: () => tapped = true));
+  testWidgets(
+    'more menu consolidates screenshot, video fit, and download actions with active download badge',
+    (tester) async {
+      var screenshotTapped = false;
+      var fitTapped = false;
+      var downloadTapped = false;
 
-    await tester.tap(find.byIcon(Icons.playlist_play));
+      await tester.pumpWidget(
+        buildBar(
+          videoFit: BoxFit.cover,
+          onVideoFitToggle: () => fitTapped = true,
+          onScreenshot: () => screenshotTapped = true,
+          downloadState: DownloadButtonState.downloading,
+          downloadActiveCount: 2,
+          onDownloadTap: () => downloadTapped = true,
+        ),
+      );
 
-    expect(tapped, isTrue);
-  });
+      // Low-frequency buttons are NOT cluttering the main bar directly.
+      expect(find.byIcon(Icons.camera_alt_outlined), findsNothing);
+      expect(find.byKey(const Key('more-menu-download-badge')), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+
+      // Open More menu -> tap Screenshot
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('截图保存'), findsOneWidget);
+      expect(find.text('画面比例'), findsOneWidget);
+      expect(find.text('铺满裁切'), findsOneWidget);
+      expect(find.text('离线缓存'), findsOneWidget);
+      expect(find.text('下载中 (2)'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('more-action-screenshot')));
+      await tester.pumpAndSettle();
+      expect(screenshotTapped, isTrue);
+
+      // Open More menu -> tap Video Fit
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('more-action-video-fit')));
+      await tester.pumpAndSettle();
+      expect(fitTapped, isTrue);
+
+      // Open More menu -> tap Offline Download
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('more-action-download')));
+      await tester.pumpAndSettle();
+      expect(downloadTapped, isTrue);
+    },
+  );
 
   testWidgets(
     'shows fullscreen icon when not fullscreen and fullscreen_exit when fullscreen',
     (tester) async {
-      await tester.pumpWidget(buildBar(isFullscreen: false));
+      var tapped = false;
+      await tester.pumpWidget(
+        buildBar(isFullscreen: false, onFullscreenToggle: () => tapped = true),
+      );
       expect(find.byIcon(Icons.fullscreen), findsOneWidget);
+      await tester.tap(find.byKey(const Key('fullscreen-button')));
+      expect(tapped, isTrue);
 
       await tester.pumpWidget(buildBar(isFullscreen: true));
       expect(find.byIcon(Icons.fullscreen_exit), findsOneWidget);
     },
   );
 
-  testWidgets('tapping the fullscreen icon invokes onFullscreenToggle', (
-    tester,
-  ) async {
-    var tapped = false;
-    await tester.pumpWidget(buildBar(onFullscreenToggle: () => tapped = true));
-
-    await tester.tap(find.byIcon(Icons.fullscreen));
-
-    expect(tapped, isTrue);
-  });
-
-  testWidgets('shows the download icon for the given state', (tester) async {
-    await tester.pumpWidget(
-      buildBar(downloadState: DownloadButtonState.downloading),
-    );
-
-    expect(find.byIcon(Icons.downloading), findsOneWidget);
-  });
-
-  testWidgets('tapping the download button invokes onDownloadTap', (
-    tester,
-  ) async {
-    var tapped = false;
-    await tester.pumpWidget(buildBar(onDownloadTap: () => tapped = true));
-
-    await tester.tap(find.byTooltip('下载'));
-
-    expect(tapped, isTrue);
-  });
-
-  testWidgets('shows the active-download badge count', (tester) async {
-    await tester.pumpWidget(buildBar(downloadActiveCount: 2));
-
-    expect(find.text('2'), findsOneWidget);
-  });
-
   testWidgets(
-    'previous/next episode buttons disable when null and invoke callbacks when enabled',
+    'previous/next episode and skip intro +85s buttons invoke callbacks',
     (tester) async {
-      await tester.pumpWidget(buildBar());
-      final prevDisabled = tester.widget<IconButton>(
-        find.ancestor(
-          of: find.byIcon(Icons.skip_previous_rounded),
-          matching: find.byType(IconButton),
-        ),
-      );
-      final nextDisabled = tester.widget<IconButton>(
-        find.ancestor(
-          of: find.byIcon(Icons.skip_next_rounded),
-          matching: find.byType(IconButton),
-        ),
-      );
-      expect(prevDisabled.onPressed, isNull);
-      expect(nextDisabled.onPressed, isNull);
-
       var prevTapped = false;
       var nextTapped = false;
+      var skipTapped = false;
       await tester.pumpWidget(
         buildBar(
           onPreviousEpisode: () => prevTapped = true,
           onNextEpisode: () => nextTapped = true,
+          onSkipIntro: () => skipTapped = true,
         ),
       );
 
       await tester.tap(find.byIcon(Icons.skip_previous_rounded));
       await tester.tap(find.byIcon(Icons.skip_next_rounded));
+      await tester.tap(find.byKey(const Key('skip-intro-button')));
       expect(prevTapped, isTrue);
       expect(nextTapped, isTrue);
-    },
-  );
-
-  testWidgets(
-    'skip intro +85s, subtitle/audio, and video fit buttons invoke callbacks',
-    (tester) async {
-      var skipTapped = false;
-      var trackTapped = false;
-      var fitTapped = false;
-
-      await tester.pumpWidget(
-        buildBar(
-          onSkipIntro: () => skipTapped = true,
-          onTrackSwitch: () => trackTapped = true,
-          videoFit: BoxFit.contain,
-          onVideoFitToggle: () => fitTapped = true,
-        ),
-      );
-
-      await tester.tap(find.byKey(const Key('skip-intro-button')));
-      await tester.tap(find.byIcon(Icons.subtitles_outlined));
-      await tester.tap(find.byKey(const Key('video-fit-button')));
-
       expect(skipTapped, isTrue);
-      expect(trackTapped, isTrue);
-      expect(fitTapped, isTrue);
     },
   );
 
@@ -323,14 +306,18 @@ void main() {
   });
 
   testWidgets(
-    'renders without RenderFlex overflow on both narrow (480x800) and wide (1280x800) viewports',
+    'renders without RenderFlex overflow on ultra-compact (380x800), narrow (480x800), and wide (1280x800) viewports',
     (tester) async {
       addTearDown(() {
         tester.view.resetPhysicalSize();
         tester.view.resetDevicePixelRatio();
       });
 
-      for (final size in const [Size(480, 800), Size(1280, 800)]) {
+      for (final size in const [
+        Size(380, 800),
+        Size(480, 800),
+        Size(1280, 800),
+      ]) {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1.0;
 
@@ -349,6 +336,7 @@ void main() {
             onVolumeChanged: (_) {},
             videoFit: BoxFit.cover,
             onVideoFitToggle: () {},
+            onScreenshot: () {},
             downloadState: DownloadButtonState.downloading,
             downloadActiveCount: 3,
             onLineSwitch: () {},
