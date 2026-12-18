@@ -27,6 +27,9 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Check version synchronization
+        run: ./scripts/check_version_sync.sh
+
       - name: Install dependencies
         run: flutter pub get
 

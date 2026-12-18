@@ -136,6 +136,22 @@ class _ListTab extends ConsumerWidget {
           onCancel: () => ref
               .read(downloadQueueControllerProvider.notifier)
               .cancel(row.episodeKey),
+          onPause: () => ref
+              .read(downloadQueueControllerProvider.notifier)
+              .pause(row.episodeKey),
+          onResume: () async {
+            try {
+              await ref
+                  .read(downloadQueueControllerProvider.notifier)
+                  .resume(row.episodeKey);
+            } catch (error) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(
+                  context,
+                ).showSnackBar(SnackBar(content: Text('$error')));
+              }
+            }
+          },
           onRetry: () async {
             try {
               await ref

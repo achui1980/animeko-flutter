@@ -18,15 +18,24 @@ import 'rqbit_engine.dart';
 ///   ever completed) is a no-op; it never issues a second
 ///   `engine.deleteTorrent` call for the same id.
 class TorrentPlaybackSource extends MediaPlaybackSource {
-  TorrentPlaybackSource({required this.release, required this.engine, Dio? dio})
-    : _dio = dio ?? Dio();
+  TorrentPlaybackSource({
+    required this.release,
+    required this.engine,
+    this.episodeNumber,
+    Dio? dio,
+  }) : _dio = dio ?? Dio();
 
   final RssRelease release;
   final RqbitEngine engine;
+  final int? episodeNumber;
   final Dio _dio;
 
   int? _torrentId;
+  int? _fileIndex;
   String? _preparedUrl;
+
+  int? get torrentId => _torrentId;
+  int? get fileIndex => _fileIndex;
 
   @override
   String get url {
@@ -67,7 +76,15 @@ class TorrentPlaybackSource extends MediaPlaybackSource {
     );
     final result = await engine.addTorrent(response.data!);
     _torrentId = result.id;
-    final fileIndex = result.pickVideoFile(episodeInSet: null);
+    final range = release.parsed.episodeRange;
+    final episode =
+        episodeNumber ??
+        (range != null && range.start == range.end ? range.start : null);
+    final fileIndex = result.pickVideoFile(episodeInSet: episode);
+    _fileIndex = fileIndex;
+    if (result.files.length > 1) {
+      await engine.selectOnlyFiles(result.id, [fileIndex]);
+    }
     _preparedUrl = engine.streamUrl(result.id, fileIndex: fileIndex);
     return _preparedUrl!;
   }

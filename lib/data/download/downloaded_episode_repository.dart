@@ -7,7 +7,14 @@ import '../local_database.dart';
 
 part 'downloaded_episode_repository.g.dart';
 
-enum DownloadStatus { downloading, completed, failed, interrupted }
+enum DownloadStatus {
+  queued,
+  downloading,
+  paused,
+  completed,
+  failed,
+  interrupted,
+}
 
 class DownloadedEpisodeWrite {
   const DownloadedEpisodeWrite({
@@ -47,6 +54,11 @@ class DownloadedEpisodeRepository {
   Future<DownloadedEpisode?> findByKey(String episodeKey) => (_db.select(
     _db.downloadedEpisodes,
   )..where((row) => row.episodeKey.equals(episodeKey))).getSingleOrNull();
+
+  Future<void> updateStatus(String episodeKey, DownloadStatus status) =>
+      (_db.update(_db.downloadedEpisodes)
+            ..where((row) => row.episodeKey.equals(episodeKey)))
+          .write(DownloadedEpisodesCompanion(status: Value(status.name)));
 
   Future<DownloadedEpisode?> findCompleted(String episodeKey) =>
       (_db.select(_db.downloadedEpisodes)
@@ -100,6 +112,19 @@ class DownloadedEpisodeRepository {
           .write(
             DownloadedEpisodesCompanion(
               status: Value(DownloadStatus.interrupted.name),
+            ),
+          );
+
+  Future<void> reconcilePaused() =>
+      (_db.update(_db.downloadedEpisodes)..where(
+            (row) => row.status.isIn([
+              DownloadStatus.downloading.name,
+              DownloadStatus.queued.name,
+            ]),
+          ))
+          .write(
+            DownloadedEpisodesCompanion(
+              status: Value(DownloadStatus.paused.name),
             ),
           );
 

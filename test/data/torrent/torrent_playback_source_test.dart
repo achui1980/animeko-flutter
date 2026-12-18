@@ -64,6 +64,62 @@ void main() {
   });
 
   test(
+    'prepare selects the requested episode instead of the largest file',
+    () async {
+      when(
+        () => dio.get<List<int>>(any(), options: any(named: 'options')),
+      ).thenAnswer((_) async => _bytesResponse([1]));
+      when(() => engine.addTorrent(any())).thenAnswer(
+        (_) async => const AddTorrentResult(
+          id: 42,
+          files: [
+            TorrentFileInfo(index: 0, name: 'Show [09].mp4', length: 2000),
+            TorrentFileInfo(index: 1, name: 'Show [10].mp4', length: 1000),
+          ],
+        ),
+      );
+      when(() => engine.selectOnlyFiles(42, [1])).thenAnswer((_) async {});
+      when(() => engine.streamUrl(42, fileIndex: 1)).thenReturn('http://x/1');
+      final source = TorrentPlaybackSource(
+        release: release,
+        engine: engine,
+        dio: dio,
+      );
+      expect(await source.prepare(), 'http://x/1');
+    },
+  );
+
+  test(
+    'batch playback prioritizes the selected episode and exposes its identity',
+    () async {
+      when(
+        () => dio.get<List<int>>(any(), options: any(named: 'options')),
+      ).thenAnswer((_) async => _bytesResponse([1]));
+      when(() => engine.addTorrent(any())).thenAnswer(
+        (_) async => const AddTorrentResult(
+          id: 8,
+          files: [
+            TorrentFileInfo(index: 0, name: 'Show [01].mp4', length: 2000),
+            TorrentFileInfo(index: 1, name: 'Show [02].mp4', length: 1000),
+          ],
+        ),
+      );
+      when(() => engine.selectOnlyFiles(8, [1])).thenAnswer((_) async {});
+      when(() => engine.streamUrl(8, fileIndex: 1)).thenReturn('http://x/1');
+      final source = TorrentPlaybackSource(
+        release: release,
+        engine: engine,
+        dio: dio,
+        episodeNumber: 2,
+      );
+      expect(await source.prepare(), 'http://x/1');
+      expect(source.torrentId, 8);
+      expect(source.fileIndex, 1);
+      verify(() => engine.selectOnlyFiles(8, [1])).called(1);
+    },
+  );
+
+  test(
     'dispose() calls engine.deleteTorrent with the torrent id from prepare()',
     () async {
       when(

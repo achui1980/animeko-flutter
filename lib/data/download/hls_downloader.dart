@@ -109,12 +109,14 @@ class HlsDownloader {
       final alreadyDownloaded =
           segment.existsSync() && segment.lengthSync() > 0;
       if (!alreadyDownloaded) {
+        final partial = File('${segment.path}.part');
         await _dio.downloadUri(
           playlistUrl.resolve(lines[lineIndex]),
-          segment.path,
+          partial.path,
           cancelToken: cancelToken,
           options: Options(headers: headers),
         );
+        await partial.rename(segment.path);
       }
       totalBytes += await segment.length();
       output[lineIndex] = segment.uri.pathSegments.last;

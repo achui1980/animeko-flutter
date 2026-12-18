@@ -7,6 +7,26 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'rqbit_engine.g.dart';
 
+class TorrentLiveStats {
+  const TorrentLiveStats({
+    required this.state,
+    required this.progressFraction,
+    required this.downloadSpeedBytesPerSec,
+    required this.speedHumanReadable,
+    required this.livePeers,
+    required this.connectingPeers,
+    required this.finished,
+  });
+
+  final String state;
+  final double progressFraction;
+  final double downloadSpeedBytesPerSec;
+  final String speedHumanReadable;
+  final int livePeers;
+  final int connectingPeers;
+  final bool finished;
+}
+
 class TorrentFileInfo {
   const TorrentFileInfo({
     required this.index,
@@ -296,6 +316,53 @@ class RqbitEngine {
 
   String streamUrl(int torrentId, {required int fileIndex}) {
     return '$_base/torrents/$torrentId/stream/$fileIndex';
+  }
+
+  Future<void> selectOnlyFiles(int torrentId, List<int> fileIndices) async {
+    try {
+      await _dioClient.post<dynamic>(
+        '$_base/torrents/$torrentId/update_only_files',
+        data: {'only_files': fileIndices},
+      );
+    } catch (_) {
+      // Old rqbit servers may not implement this optional optimization.
+    }
+  }
+
+  Future<TorrentLiveStats?> getTorrentStats(int torrentId) async {
+    if (_port == null || _dio == null) return null;
+    try {
+      final data = (await _dioClient.get<Map<String, dynamic>>(
+        '$_base/torrents/$torrentId/stats/v1',
+      )).data;
+      if (data == null) return null;
+      Map map(Object? value) => value is Map ? value : const {};
+      final live = map(data['live']);
+      final speed = map(live['download_speed'] ?? data['download_speed']);
+      final peers = map(
+        map(live['snapshot'])['peer_stats'] ?? live['peers'] ?? data['peers'],
+      );
+      final total = (data['total_bytes'] as num?)?.toDouble() ?? 0;
+      final progress = (data['progress_bytes'] as num?)?.toDouble() ?? 0;
+      final bytes =
+          (speed['bytes_per_sec'] as num?)?.toDouble() ??
+          ((speed['mbps'] as num?)?.toDouble() ?? 0) * 1024 * 1024;
+      return TorrentLiveStats(
+        state: data['state'] as String? ?? 'initializing',
+        progressFraction: total > 0
+            ? (progress / total).clamp(0, 1).toDouble()
+            : 0,
+        downloadSpeedBytesPerSec: bytes,
+        speedHumanReadable:
+            speed['human_readable'] as String? ??
+            '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MiB/s',
+        livePeers: (peers['live'] as num?)?.toInt() ?? 0,
+        connectingPeers: (peers['connecting'] as num?)?.toInt() ?? 0,
+        finished: data['finished'] == true,
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<void> deleteTorrent(int torrentId) async {

@@ -10,6 +10,7 @@ import '../../data/dilidili/dilidili_models.dart';
 import '../../data/omofun/omofun_api.dart';
 import '../../data/omofun/omofun_models.dart';
 import '../../data/rss/rss_media_source.dart';
+import '../../data/settings/media_source_preferences_storage.dart';
 import '../../data/xifan/xifan_api.dart';
 import '../../data/xifan/xifan_models.dart';
 import '../../data/yinghua/yinghua_api.dart';
@@ -174,36 +175,31 @@ class OmofunMediaSource implements MediaSource {
       _api.resolvePlayback(episode as OmofunEpisode);
 }
 
-/// Every registered [MediaSource], queried concurrently by
-/// `SubjectEpisodesController`. Add a new source here (and nowhere else)
-/// to make it participate in the merged search/episode-list flow.
-///
-/// [YinghuaMediaSource] is intentionally *not* registered here: its CDN
-/// lines have repeatedly been observed dead/blocked in the wild (e.g. a
-/// `vip.ffzy-plays.com` line returning HTTP 403 on every request), so the
-/// source is disabled at the app level rather than removed outright --
-/// [YinghuaMediaSource]/[YinghuaApi] remain intact and can be re-added to
-/// this list if the situation improves.
-///
-/// [DilidiliMediaSource] is also intentionally *not* registered here:
-/// users have reported playback repeatedly stalling at ~2 seconds (the
-/// player's reported total duration was only ~2s, not the real episode
-/// length), on at least one real title/CDN line combination. The exact
-/// resolved URL was independently verified (via direct HTTP replication
-/// of the app's own request chain) to be fully reachable and structurally
-/// valid end-to-end -- an AES-128-encrypted HLS playlist with a relative
-/// key URI, all segments and the key itself fetched successfully -- so
-/// the root cause was not conclusively identified (a proxy interaction
-/// with the encrypted/relative-key-URI playlist chain is suspected but
-/// unconfirmed). Disabled as a stopgap per explicit user request rather
-/// than left broken for users. [DilidiliMediaSource]/[DilidiliApi] remain
-/// intact and can be re-added to this list if the issue is resolved.
-///
 @riverpod
-List<MediaSource> mediaSources(Ref ref) => [
-  Anime1MediaSource(ref.watch(anime1ApiProvider)),
-  XifanMediaSource(ref.watch(xifanApiProvider)),
-  AgedmMediaSource(ref.watch(agedmApiProvider)),
-  OmofunMediaSource(ref.watch(omofunApiProvider)),
-  ref.watch(mikanRssMediaSourceProvider),
-];
+List<MediaSource> allMediaSources(Ref ref) {
+  final sources = [
+    Anime1MediaSource(ref.watch(anime1ApiProvider)),
+    XifanMediaSource(ref.watch(xifanApiProvider)),
+    AgedmMediaSource(ref.watch(agedmApiProvider)),
+    OmofunMediaSource(ref.watch(omofunApiProvider)),
+    DilidiliMediaSource(ref.watch(dilidiliApiProvider)),
+    ref.watch(mikanRssMediaSourceProvider),
+    YinghuaMediaSource(ref.watch(yinghuaApiProvider)),
+  ];
+  final preferences =
+      ref.watch(mediaSourcePreferencesProvider).value ??
+      MediaSourcePreferences.defaults();
+  final byId = {for (final source in sources) source.id: source};
+  return [for (final id in preferences.orderedSourceIds) ?byId[id]];
+}
+
+@riverpod
+List<MediaSource> mediaSources(Ref ref) {
+  final preferences =
+      ref.watch(mediaSourcePreferencesProvider).value ??
+      MediaSourcePreferences.defaults();
+  return ref
+      .watch(allMediaSourcesProvider)
+      .where((source) => !preferences.disabledSourceIds.contains(source.id))
+      .toList();
+}

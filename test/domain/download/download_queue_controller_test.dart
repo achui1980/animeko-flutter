@@ -12,6 +12,7 @@ import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:riverpod/riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _SettingsStorage extends Mock implements SettingsStorage {}
 
@@ -74,6 +75,7 @@ void main() {
   late _SettingsStorage settingsStorage;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     database = AppDatabase(NativeDatabase.memory());
     settingsStorage = _SettingsStorage();
     when(settingsStorage.getDownloadDirectory).thenReturn('/downloads');
@@ -156,6 +158,52 @@ void main() {
     );
   });
 
+  test('maps paused worker events to paused queue items', () async {
+    final subscription = container.listen(
+      downloadQueueControllerProvider,
+      (_, _) {},
+    );
+    addTearDown(subscription.close);
+    await container.read(downloadQueueControllerProvider.future);
+    final controller = container.read(downloadQueueControllerProvider.notifier);
+    controller.emit(const DownloadProgress(request, 50, 100));
+    controller.emit(const DownloadPaused(request));
+    final item = container
+        .read(downloadQueueControllerProvider)
+        .value![request.episodeKey]!;
+    expect(item.status, DownloadQueueStatus.paused);
+    expect(item.progress, .5);
+  });
+
+  test('restores persisted paused progress on startup', () async {
+    final repository = DownloadedEpisodeRepository(database);
+    await repository.upsert(
+      const DownloadedEpisodeWrite(
+        sourceId: 'xifan',
+        subjectId: 1,
+        episodeKey: '1::xifan::1',
+        subjectName: 'Subject',
+        episodeLabel: '1',
+        localPath: '/downloads/xifan/1/1',
+        format: 'mp4',
+        status: DownloadStatus.paused,
+      ),
+    );
+    await repository.updateProgress(
+      '1::xifan::1',
+      receivedBytes: 40,
+      totalBytes: 100,
+    );
+    final subscription = container.listen(
+      downloadQueueControllerProvider,
+      (_, _) {},
+    );
+    addTearDown(subscription.close);
+    final state = await container.read(downloadQueueControllerProvider.future);
+    expect(state['1::xifan::1']!.status, DownloadQueueStatus.paused);
+    expect(state['1::xifan::1']!.progress, .4);
+  });
+
   test('the controller survives disposal of its last listener', () async {
     final subscription = container.listen(
       downloadQueueControllerProvider,
@@ -228,7 +276,7 @@ void main() {
     await container.read(downloadQueueControllerProvider.future);
 
     final row = await repository.findByKey('9::anime1::1');
-    expect(row!.status, DownloadStatus.interrupted.name);
+    expect(row!.status, DownloadStatus.paused.name);
   });
 
   test('retry re-resolves a preferred source and enqueues with it', () async {

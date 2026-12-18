@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../data/cache/image_disk_cache.dart';
+import '../../data/settings/media_source_preferences_storage.dart';
 import '../../data/torrent/rqbit_engine.dart';
 import '../../domain/settings/app_update_controller.dart';
 import '../../domain/settings/download_settings_controller.dart';
@@ -17,6 +18,7 @@ import '../../domain/settings/theme_mode_controller.dart';
 import '../../platform/browser_launcher.dart';
 import 'account_summary_section.dart';
 import 'keyboard_shortcuts_sheet.dart';
+import 'media_source_management_sheet.dart';
 import 'playback_preferences_sheet.dart';
 import 'settings_split_group.dart';
 
@@ -214,6 +216,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final downloadDirectory = ref.watch(downloadSettingsControllerProvider);
     final updateState = ref.watch(appUpdateControllerProvider);
     final isCheckingUpdate = updateState is AppUpdateChecking;
+    final sourcePreferences =
+        ref.watch(mediaSourcePreferencesProvider).value ??
+        MediaSourcePreferences.defaults();
+    final enabledSources =
+        sourcePreferences.orderedSourceIds.length -
+        sourcePreferences.disabledSourceIds.length;
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
@@ -298,6 +306,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           SettingsSplitGroup(
             title: '网络',
             children: [
+              ListTile(
+                key: const Key('open_media_source_management_tile'),
+                title: const Text('片源管理与测速'),
+                subtitle: Text('已启用 $enabledSources / 7 个片源 · 支持拖拽排序与连通性测速'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => const MediaSourceManagementSheet(),
+                ),
+              ),
               ListTile(
                 title: const Text('代理设置'),
                 subtitle: Text(proxy.value ?? '未设置'),

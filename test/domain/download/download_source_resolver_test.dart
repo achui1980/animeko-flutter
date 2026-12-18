@@ -17,6 +17,14 @@ MergedEpisode _e(String sourceId, String title) =>
 
 void main() {
   group('resolveDownloadOptions', () {
+    test('dilidili and yinghua are downloadable', () {
+      for (final id in ['dilidili', 'yinghua']) {
+        expect(
+          resolveDownloadOptions([_e(id, '1')]).single.preferred!.sourceId,
+          id,
+        );
+      }
+    });
     test('groups by title and keeps only downloadable sources', () {
       final merged = [
         _e('anime1', '第1集'),

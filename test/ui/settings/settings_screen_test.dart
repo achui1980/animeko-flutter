@@ -170,6 +170,23 @@ void main() {
     SharedPreferences.setMockInitialValues({});
   });
 
+  testWidgets('opens source management from settings', (tester) async {
+    await tester.pumpWidget(_wrap());
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const Key('open_media_source_management_tile'));
+    await tester.scrollUntilVisible(
+      tile,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('已启用 6 / 7 个片源 · 支持拖拽排序与连通性测速'), findsOneWidget);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ping_all_sources_button')), findsOneWidget);
+  });
+
   test('formatCacheByteSize formats bytes, KB, MB, and GB accurately', () {
     expect(formatCacheByteSize(0), '0 B');
     expect(formatCacheByteSize(512), '512 B');

@@ -78,7 +78,7 @@ final class DownloadQueueControllerProvider
 }
 
 String _$downloadQueueControllerHash() =>
-    r'75de9920c4899a023b0559daaca01a04a0f5a22a';
+    r'edbaaa35b7ee3e42772dfa78c125e22d2c0fbd5b';
 
 abstract class _$DownloadQueueController
     extends $AsyncNotifier<Map<String, DownloadQueueItem>> {

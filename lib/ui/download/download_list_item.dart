@@ -12,6 +12,8 @@ class DownloadListItem extends StatelessWidget {
     required this.onRetry,
     required this.onDelete,
     this.onPlay,
+    this.onPause,
+    this.onResume,
     super.key,
   });
 
@@ -21,6 +23,8 @@ class DownloadListItem extends StatelessWidget {
   final VoidCallback onRetry;
   final Future<void> Function() onDelete;
   final VoidCallback? onPlay;
+  final VoidCallback? onPause;
+  final VoidCallback? onResume;
 
   @override
   Widget build(BuildContext context) {
@@ -28,16 +32,22 @@ class DownloadListItem extends StatelessWidget {
     final isDownloading =
         status == DownloadQueueStatus.queued ||
         status == DownloadQueueStatus.downloading ||
-        row.status == DownloadStatus.downloading.name;
+        (status == null &&
+            (row.status == DownloadStatus.downloading.name ||
+                row.status == DownloadStatus.queued.name));
+    final isPaused =
+        status == DownloadQueueStatus.paused ||
+        (status == null && row.status == DownloadStatus.paused.name);
     final isStalled = queueItem?.isStalled ?? false;
     final isInterrupted =
         status == null && row.status == DownloadStatus.interrupted.name;
     final isFailed =
         status == DownloadQueueStatus.failed ||
-        row.status == DownloadStatus.failed.name;
+        (status == null && row.status == DownloadStatus.failed.name);
     final isCompleted =
         !isDownloading &&
         !isInterrupted &&
+        !isPaused &&
         !isFailed &&
         row.status == DownloadStatus.completed.name;
 
@@ -53,13 +63,35 @@ class DownloadListItem extends StatelessWidget {
           else if (isDownloading)
             LinearProgressIndicator(value: queueItem?.progress),
           if (isInterrupted) const Text('已中断'),
+          if (isPaused) ...[
+            LinearProgressIndicator(value: queueItem?.progress),
+            Text(
+              queueItem?.progress == null
+                  ? '已暂停'
+                  : '已暂停 · ${(queueItem!.progress! * 100).round()}%',
+            ),
+          ],
           if (isFailed)
             Text(queueItem?.errorMessage ?? row.errorMessage ?? '下载失败'),
         ],
       ),
-      isThreeLine: isDownloading || isFailed || isInterrupted,
+      isThreeLine: isDownloading || isFailed || isInterrupted || isPaused,
       trailing: isDownloading
-          ? TextButton(onPressed: onCancel, child: const Text('取消'))
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(onPressed: onPause, child: const Text('暂停')),
+                TextButton(onPressed: onCancel, child: const Text('取消')),
+              ],
+            )
+          : isPaused
+          ? Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(onPressed: onResume, child: const Text('继续')),
+                TextButton(onPressed: onCancel, child: const Text('取消')),
+              ],
+            )
           : (isFailed || isInterrupted)
           ? Row(
               mainAxisSize: MainAxisSize.min,

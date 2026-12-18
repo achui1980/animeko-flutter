@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeQueueController extends DownloadQueueController {
   @override
@@ -27,6 +28,7 @@ void main() {
   late DownloadedEpisodeRepository repository;
 
   setUp(() {
+    SharedPreferences.setMockInitialValues({});
     database = AppDatabase(NativeDatabase.memory());
     repository = DownloadedEpisodeRepository(database);
   });
@@ -78,6 +80,18 @@ void main() {
     expect(find.text('下载管理'), findsOneWidget);
     expect(find.text('暂无下载'), findsOneWidget);
     expect(find.text('选集下载'), findsNothing);
+  });
+
+  testWidgets('concurrency selector saves the selected limit', (tester) async {
+    await pumpScreen(tester);
+    await tester.tap(find.byType(DropdownButton<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('3').last);
+    await tester.pumpAndSettle();
+    expect(
+      (await SharedPreferences.getInstance()).getInt('download.max_concurrent'),
+      3,
+    );
   });
 
   testWidgets('lists a completed download across every subject', (

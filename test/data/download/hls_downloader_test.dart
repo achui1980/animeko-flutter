@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -22,6 +23,7 @@ class _FakeAdapter implements HttpClientAdapter {
     cancelFutures.add(cancelFuture);
     fetchedUrls.add(options.uri.toString());
     final response = responses[options.uri.toString()];
+    if (response is ResponseBody) return response;
     if (response is String) return ResponseBody.fromString(response, 200);
     if (response is List<int>) {
       return ResponseBody.fromBytes(Uint8List.fromList(response), 200);
@@ -40,6 +42,31 @@ Dio fakeDio(Map<String, Object> responses) {
 }
 
 void main() {
+  test('a segment only becomes visible after it is complete', () async {
+    final target = await Directory.systemTemp.createTemp('hls_test_');
+    addTearDown(() => target.delete(recursive: true));
+    final stream = StreamController<Uint8List>();
+    final dio = fakeDio({
+      'https://cdn.example/index.m3u8': '#EXTM3U\nfirst.ts\n',
+      'https://cdn.example/first.ts': ResponseBody(stream.stream, 200),
+    });
+    final progress = Completer<void>();
+    final result = HlsDownloader(dio).download(
+      manifestUrl: Uri.parse('https://cdn.example/index.m3u8'),
+      targetDirectory: target,
+      onProgress: (_, _) {
+        if (!progress.isCompleted) progress.complete();
+      },
+    );
+    await progress.future;
+    stream.add(Uint8List.fromList([1, 2]));
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    expect(await File('${target.path}/segment_0000.ts').exists(), isFalse);
+    await stream.close();
+    await result;
+    expect(await File('${target.path}/segment_0000.ts').readAsBytes(), [1, 2]);
+  });
+
   test('downloads media segments and rewrites their URI lines', () async {
     final target = await Directory.systemTemp.createTemp('hls_test_');
     addTearDown(() => target.delete(recursive: true));

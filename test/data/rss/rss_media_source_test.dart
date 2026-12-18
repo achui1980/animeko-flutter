@@ -136,6 +136,12 @@ void main() {
 
       expect(playbackSources, isNotEmpty);
       expect(playbackSources, everyElement(isA<TorrentPlaybackSource>()));
+      expect(
+        playbackSources.cast<TorrentPlaybackSource>().map(
+          (s) => s.episodeNumber,
+        ),
+        everyElement(10),
+      );
     },
   );
 

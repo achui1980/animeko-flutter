@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:path/path.dart' as p;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../data/download/download_worker.dart';
@@ -9,11 +10,12 @@ import '../../data/settings/proxy_dio_config.dart';
 import '../media/media_registry.dart';
 import '../play/subject_episodes_controller.dart';
 import '../settings/download_settings_controller.dart';
+import '../settings/download_concurrency_controller.dart';
 import 'download_source_resolver.dart';
 
 part 'download_queue_controller.g.dart';
 
-enum DownloadQueueStatus { queued, downloading, completed, failed }
+enum DownloadQueueStatus { queued, downloading, paused, completed, failed }
 
 class DownloadQueueItem {
   const DownloadQueueItem({
@@ -61,12 +63,20 @@ class DownloadQueueController extends _$DownloadQueueController {
     await ref.read(downloadSettingsControllerProvider.future);
     final sources = ref.read(mediaSourcesProvider);
     _repository = ref.read(downloadedEpisodeRepositoryProvider);
+    final concurrency = await ref.read(
+      downloadConcurrencyControllerProvider.future,
+    );
     _worker = DownloadWorker(
       dio: ref.read(downloadDioProvider),
       directDio: ref.read(downloadDirectDioProvider),
       sourceForId: (id) => sources.firstWhere((source) => source.id == id),
       repository: _repository,
+      maxConcurrent: concurrency,
     );
+    ref.listen(downloadConcurrencyControllerProvider, (previous, next) {
+      final value = next.value;
+      if (value != null) _worker.setMaxConcurrent(value);
+    });
     _subscription = _worker.events.listen(_onEvent);
     ref.onDispose(() {
       _subscription?.cancel();
@@ -75,8 +85,20 @@ class DownloadQueueController extends _$DownloadQueueController {
     // nothing is actually writing to them. keepAlive() above guarantees
     // build() runs exactly once per app lifetime, so this never re-runs on
     // a later rebuild.
-    await _repository.reconcileInterrupted();
-    return const {};
+    await _repository.reconcilePaused();
+    final rows = await _repository.getAll();
+    return {
+      for (final row in rows.where(
+        (row) => row.status == DownloadStatus.paused.name,
+      ))
+        row.episodeKey: DownloadQueueItem(
+          status: DownloadQueueStatus.paused,
+          received: row.totalSegments == null
+              ? row.receivedBytes
+              : (row.downloadedSegments ?? 0),
+          total: row.totalSegments ?? row.totalBytes ?? 0,
+        ),
+    };
   }
 
   void enqueue({
@@ -97,7 +119,47 @@ class DownloadQueueController extends _$DownloadQueueController {
     );
   }
 
-  void cancel(String episodeKey) => _worker.cancel(episodeKey);
+  Future<void> cancel(String episodeKey) async {
+    final item = state.value?[episodeKey];
+    if (item?.status == DownloadQueueStatus.paused) {
+      await _repository.deleteWithFiles(episodeKey);
+      state = AsyncData({...?state.value}..remove(episodeKey));
+    } else {
+      _worker.cancel(episodeKey);
+    }
+  }
+
+  Future<void> pause(String episodeKey) => _worker.pause(episodeKey);
+
+  Future<void> resume(String episodeKey) async {
+    final row = await _repository.findByKey(episodeKey);
+    if (row == null) return;
+    final merged = await ref.read(
+      subjectEpisodesControllerProvider(
+        subjectId: row.subjectId,
+        subjectName: row.subjectName,
+      ).future,
+    );
+    final matches = merged.where(
+      (episode) =>
+          episode.sourceId == row.sourceId && episode.title == row.episodeLabel,
+    );
+    if (matches.isEmpty) throw StateError('原下载源的剧集已不可用');
+    final root = row.episodeDir == null
+        ? await ref.read(downloadSettingsControllerProvider.future)
+        : p.dirname(p.dirname(p.dirname(row.episodeDir!)));
+    final match = matches.first;
+    _worker.enqueue(
+      DownloadRequest(
+        subjectId: row.subjectId,
+        subjectName: row.subjectName,
+        sourceId: row.sourceId,
+        episode: match.episode,
+        episodeLabel: row.episodeLabel,
+        downloadRoot: root,
+      ),
+    );
+  }
 
   /// Re-resolves a downloadable source for the episode behind [episodeKey]
   /// (which may no longer be the same source the original download used --
@@ -139,9 +201,24 @@ class DownloadQueueController extends _$DownloadQueueController {
     if (event is DownloadCancelled) {
       state = AsyncData({...current}..remove(key));
     } else if (event is DownloadQueued) {
+      final existing = current[key];
       state = AsyncData({
         ...current,
-        key: const DownloadQueueItem(status: DownloadQueueStatus.queued),
+        key: DownloadQueueItem(
+          status: DownloadQueueStatus.queued,
+          received: existing?.received ?? 0,
+          total: existing?.total ?? 0,
+        ),
+      });
+    } else if (event is DownloadPaused) {
+      final existing = current[key];
+      state = AsyncData({
+        ...current,
+        key: DownloadQueueItem(
+          status: DownloadQueueStatus.paused,
+          received: existing?.received ?? 0,
+          total: existing?.total ?? 0,
+        ),
       });
     } else if (event is DownloadStalled) {
       final existing = current[key];

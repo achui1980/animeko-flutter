@@ -100,6 +100,7 @@ class _Adapter implements HttpClientAdapter {
   final Map<String, Object> responses;
   final bool waitForCancellation;
   final started = Completer<void>();
+  final requests = <RequestOptions>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -107,6 +108,7 @@ class _Adapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    requests.add(options);
     if (waitForCancellation) {
       started.complete();
       await cancelFuture;
@@ -140,6 +142,26 @@ class _Adapter implements HttpClientAdapter {
       response as String? ?? '',
       response == null ? 404 : 200,
     );
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+class _SequenceAdapter implements HttpClientAdapter {
+  _SequenceAdapter(this.responses);
+
+  final List<ResponseBody> responses;
+  final requests = <RequestOptions>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return responses.removeAt(0);
   }
 
   @override
@@ -239,6 +261,288 @@ void main() {
   tearDown(() async {
     await database.close();
     await root.delete(recursive: true);
+  });
+
+  test('resumes a partial MP4 using a byte range', () async {
+    final directory = Directory('${root.path}/anime1/1/1');
+    await directory.create(recursive: true);
+    await File('${directory.path}/video.mp4.part').writeAsBytes([1, 2]);
+    final dio = _dio({
+      'https://cdn.example/video.mp4': const _HttpResponse(
+        statusCode: 206,
+        body: [3, 4],
+        headers: {'content-range': 'bytes 2-3/4', 'content-length': '2'},
+      ),
+    });
+    final events = <DownloadEvent>[];
+    final worker = DownloadWorker(
+      dio: dio,
+      sourceForId: (_) => _Source('anime1', const [
+        _PlaybackSource('https://cdn.example/video.mp4'),
+      ]),
+      repository: repository,
+    )..events.listen(events.add);
+    worker.enqueue(_request('anime1', 1, downloadRoot: root.path));
+    await worker.whenIdle;
+    expect(
+      (dio.httpClientAdapter as _Adapter).requests.single.headers['range'],
+      'bytes=2-',
+    );
+    expect(await File('${directory.path}/video.mp4').readAsBytes(), [
+      1,
+      2,
+      3,
+      4,
+    ]);
+    expect(events.whereType<DownloadProgress>().last.received, 4);
+    expect(events.whereType<DownloadProgress>().last.total, 4);
+  });
+
+  test('rejects a partial response starting at the wrong offset', () async {
+    final directory = Directory('${root.path}/anime1/1/1');
+    await directory.create(recursive: true);
+    await File('${directory.path}/video.mp4.part').writeAsBytes([1, 2]);
+    final worker = DownloadWorker(
+      dio: _dio({
+        'https://cdn.example/video.mp4': const _HttpResponse(
+          statusCode: 206,
+          body: [3, 4],
+          headers: {'content-range': 'bytes 0-1/4', 'content-length': '2'},
+        ),
+      }),
+      sourceForId: (_) => _Source('anime1', const [
+        _PlaybackSource('https://cdn.example/video.mp4'),
+      ]),
+      repository: repository,
+    );
+    final request = _request('anime1', 1, downloadRoot: root.path);
+    worker.enqueue(request);
+    await worker.whenIdle;
+    expect((await repository.findByKey(request.episodeKey))!.status, 'failed');
+    expect(await File('${directory.path}/video.mp4.part').readAsBytes(), [
+      1,
+      2,
+    ]);
+  });
+
+  for (final status in [200, 416]) {
+    test(
+      'HTTP $status after a range request restarts without appending stale bytes',
+      () async {
+        final directory = Directory('${root.path}/anime1/1/1');
+        await directory.create(recursive: true);
+        await File('${directory.path}/video.mp4.part').writeAsBytes([1, 2]);
+        ResponseBody fresh() => ResponseBody.fromBytes(
+          [3, 4],
+          200,
+          headers: {
+            'content-length': ['2'],
+          },
+        );
+        final adapter = _SequenceAdapter([
+          if (status == 416) ResponseBody.fromBytes([], 416),
+          fresh(),
+        ]);
+        final dio = Dio()..httpClientAdapter = adapter;
+        final worker = DownloadWorker(
+          dio: dio,
+          sourceForId: (_) => _Source('anime1', const [
+            _PlaybackSource('https://cdn.example/video.mp4'),
+          ]),
+          repository: repository,
+        );
+        worker.enqueue(_request('anime1', 1, downloadRoot: root.path));
+        await worker.whenIdle;
+        expect(await File('${directory.path}/video.mp4').readAsBytes(), [3, 4]);
+        expect(adapter.requests.first.headers['range'], 'bytes=2-');
+        if (status == 416) {
+          expect(adapter.requests.last.headers.containsKey('range'), isFalse);
+        }
+      },
+    );
+  }
+
+  test('pausing preserves partial data and records paused status', () async {
+    final directory = Directory('${root.path}/anime1/1/1');
+    await directory.create(recursive: true);
+    final partial = File('${directory.path}/video.mp4.part');
+    await partial.writeAsBytes([1, 2]);
+    final dio = _dio({}, waitForCancellation: true);
+    final worker = DownloadWorker(
+      dio: dio,
+      sourceForId: (_) => _Source('anime1', const [
+        _PlaybackSource('https://cdn.example/video.mp4'),
+      ]),
+      repository: repository,
+    );
+    final request = _request('anime1', 1, downloadRoot: root.path);
+    worker.enqueue(request);
+    await (dio.httpClientAdapter as _Adapter).started.future;
+    worker.pause(request.episodeKey);
+    await worker.whenIdle;
+    expect(await partial.readAsBytes(), [1, 2]);
+    expect((await repository.findByKey(request.episodeKey))!.status, 'paused');
+  });
+
+  test(
+    'runs at most the configured number of downloads concurrently',
+    () async {
+      final gate = Completer<String>();
+      var started = 0;
+      final bothStarted = Completer<void>();
+      final worker = DownloadWorker(
+        dio: _dio({}),
+        sourceForId: (_) => _Source(
+          'anime1',
+          [
+            _PlaybackSource(
+              'https://cdn.example/video.mp4',
+              onPrepare: () => gate.future,
+            ),
+          ],
+          onResolve: () {
+            if (++started == 2) bothStarted.complete();
+          },
+        ),
+        repository: repository,
+        maxConcurrent: 2,
+      );
+      for (var i = 1; i <= 3; i++) {
+        worker.enqueue(_request('anime1', i, downloadRoot: root.path));
+      }
+      await bothStarted.future.timeout(const Duration(seconds: 2));
+      expect(started, 2);
+      gate.complete('https://cdn.example/video.mp4');
+      await worker.whenIdle;
+      expect(started, 3);
+    },
+  );
+
+  test('pausing a queued download persists it without starting it', () async {
+    final gate = Completer<String>();
+    final firstStarted = Completer<void>();
+    final worker = DownloadWorker(
+      dio: _dio({}),
+      sourceForId: (_) => _Source(
+        'anime1',
+        [
+          _PlaybackSource(
+            'https://cdn.example/video.mp4',
+            onPrepare: () => gate.future,
+          ),
+        ],
+        onResolve: () {
+          if (!firstStarted.isCompleted) firstStarted.complete();
+        },
+      ),
+      repository: repository,
+    );
+    final first = _request('anime1', 1, downloadRoot: root.path);
+    final second = _request('anime1', 2, downloadRoot: root.path);
+    worker.enqueue(first);
+    await firstStarted.future;
+    worker.enqueue(second);
+    final paused = worker.events
+        .where((event) => event is DownloadPaused)
+        .first;
+    worker.pause(second.episodeKey);
+    await paused.timeout(const Duration(seconds: 2));
+    expect((await repository.findByKey(second.episodeKey))!.status, 'paused');
+    gate.complete('https://cdn.example/video.mp4');
+    await worker.whenIdle;
+  });
+
+  test(
+    'idle waits for an immediately paused queued item to be persisted',
+    () async {
+      final worker = DownloadWorker(
+        dio: _dio({}),
+        sourceForId: (_) => throw StateError('must not start'),
+        repository: repository,
+      );
+      final request = _request('anime1', 1, downloadRoot: root.path);
+      worker.enqueue(request);
+      worker.pause(request.episodeKey);
+      await worker.whenIdle;
+      expect(
+        (await repository.findByKey(request.episodeKey))!.status,
+        'paused',
+      );
+    },
+  );
+
+  test('a completed pause can immediately be resumed', () async {
+    final firstStarted = Completer<void>();
+    final secondStarted = Completer<void>();
+    var started = 0;
+    final dio = Dio()
+      ..httpClientAdapter = _SequenceAdapter([
+        ResponseBody.fromBytes(
+          [1, 2],
+          200,
+          headers: {
+            'content-length': ['2'],
+          },
+        ),
+      ]);
+    final firstGate = Completer<String>();
+    final worker = DownloadWorker(
+      dio: dio,
+      sourceForId: (_) => _Source('anime1', [
+        _PlaybackSource(
+          'https://cdn.example/video.mp4',
+          onPrepare: () {
+            started++;
+            if (started == 1) {
+              firstStarted.complete();
+              return firstGate.future;
+            }
+            secondStarted.complete();
+            return Future.value('https://cdn.example/video.mp4');
+          },
+        ),
+      ]),
+      repository: repository,
+    );
+    final request = _request('anime1', 1, downloadRoot: root.path);
+    worker.enqueue(request);
+    await firstStarted.future;
+    final pause = worker.pause(request.episodeKey);
+    firstGate.complete('https://cdn.example/video.mp4');
+    await pause;
+    worker.enqueue(request);
+    await secondStarted.future.timeout(const Duration(seconds: 2));
+    await worker.whenIdle;
+    expect(
+      (await repository.findByKey(request.episodeKey))!.status,
+      'completed',
+    );
+  });
+
+  test('pause wins when source preparation fails after cancellation', () async {
+    final started = Completer<void>();
+    final gate = Completer<String>();
+    final worker = DownloadWorker(
+      dio: _dio({}),
+      sourceForId: (_) => _Source('anime1', [
+        _PlaybackSource(
+          'https://cdn.example/video.mp4',
+          onPrepare: () {
+            started.complete();
+            return gate.future;
+          },
+        ),
+      ]),
+      repository: repository,
+    );
+    final request = _request('anime1', 1, downloadRoot: root.path);
+    worker.enqueue(request);
+    await started.future;
+    final paused = worker.pause(request.episodeKey);
+    gate.completeError(StateError('source stopped'));
+    await worker.whenIdle;
+    expect((await repository.findByKey(request.episodeKey))!.status, 'paused');
+    await paused;
   });
 
   test('resolves the second request only after the first finishes', () async {

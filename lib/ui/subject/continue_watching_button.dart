@@ -3,7 +3,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../data/play/last_played_episode_storage.dart';
 import '../../domain/subject/continue_watching_controller.dart';
 import '../../domain/subject/subject_main_episodes_controller.dart';
 import 'episode_playback_sheet.dart';
@@ -17,15 +16,7 @@ import 'subject_meta_text.dart';
 /// lines 247/251), constructed by `SubjectDetailLeftPane` and by
 /// `SubjectDetailScreen`'s narrow layout.
 ///
-/// Which of the two labels shows is decided by comparing the episode
-/// [continueWatchingProvider] resolved to against the id in
-/// [LastPlayedEpisodeStorage]. All four of the provider's non-null
-/// branches land correctly: nothing stored (null), a stale stored id, and
-/// a failed storage read (the provider falls back to the first episode for
-/// the last two) all compare unequal -> 「开始观看」, while a live record
-/// compares equal -> 「继续观看」. The failed-read case works because this
-/// widget reads the same failing provider through `.value` below, which is
-/// null on an error, exactly like the nothing-stored case.
+/// The resume flag accounts for both local playback and synced watch progress.
 ///
 /// Tapping opens the same [EpisodePlaybackSheet] that tapping a number in
 /// the 选集 grid opens (via `EpisodeNumberGrid.onEpisodeTap` in
@@ -81,11 +72,11 @@ class ContinueWatchingButton extends ConsumerWidget {
     );
     if (ordinalIndex < 0) return const SizedBox.shrink();
 
-    final storedEpisodeId = ref
-        .watch(lastPlayedEpisodeStorageProvider)
-        .value
-        ?.get(subjectId);
-    final resumed = storedEpisodeId == target.episodeId;
+    final resumed =
+        ref
+            .watch(isContinueWatchingResumedProvider(subjectId: subjectId))
+            .value ??
+        false;
     final label = resumed
         ? '继续观看 第 ${formatEpisodeNumber(target.sort)} 集'
         : '开始观看';

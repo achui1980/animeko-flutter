@@ -47,6 +47,10 @@ class DownloadQueued extends DownloadEvent {
   const DownloadQueued(super.request);
 }
 
+class DownloadPaused extends DownloadEvent {
+  const DownloadPaused(super.request);
+}
+
 /// Emitted once per stall-triggered retry (not on the final give-up) so the
 /// UI can show "已停滞，正在重试" -- see [DownloadQueueItem.isStalled] in
 /// `download_queue_controller.dart`. Purely transient: never persisted to
@@ -107,12 +111,14 @@ class DownloadWorker {
     this.stallTimeout = const Duration(seconds: 30),
     this.noProgressTimeout = const Duration(minutes: 2),
     this.stallCheckInterval = const Duration(seconds: 1),
+    int maxConcurrent = 1,
     DateTime Function() now = DateTime.now,
   }) : _dio = dio,
        _directDio = directDio ?? dio,
        _sourceForId = sourceForId,
        _repository = repository,
-       _now = now;
+       _now = now,
+       _maxConcurrent = maxConcurrent.clamp(1, 3);
 
   final Dio _dio;
   final Dio _directDio;
@@ -136,9 +142,12 @@ class DownloadWorker {
   final Duration stallCheckInterval;
 
   final _queue = <DownloadRequest>[];
+  final _pending = <String, Future<void>>{};
+  final _ready = <String>{};
   final _events = StreamController<DownloadEvent>.broadcast();
-  CancelToken? _cancelToken;
-  DownloadRequest? _active;
+  final _active = <String, DownloadRequest>{};
+  final _tokens = <String, CancelToken>{};
+  int _maxConcurrent;
   Completer<void>? _idle;
 
   Stream<DownloadEvent> get events => _events.stream;
@@ -148,18 +157,55 @@ class DownloadWorker {
     if (request.sourceId != 'anime1' &&
         request.sourceId != 'xifan' &&
         request.sourceId != 'agedm' &&
-        request.sourceId != 'omofun') {
+        request.sourceId != 'omofun' &&
+        request.sourceId != 'dilidili' &&
+        request.sourceId != 'yinghua') {
       unawaited(_failUnsupportedSource(request));
       return;
     }
-    if (_active?.episodeKey == request.episodeKey ||
+    if (_active.containsKey(request.episodeKey) ||
         _queue.any((item) => item.episodeKey == request.episodeKey)) {
       return;
     }
     _queue.add(request);
     _events.add(DownloadQueued(request));
     _idle ??= Completer<void>();
-    if (_active == null) unawaited(_drain());
+    final pending = _persistQueued(request);
+    _pending[request.episodeKey] = pending;
+    unawaited(
+      pending.then((_) {
+        _pending.remove(request.episodeKey);
+        if (_queue.contains(request)) _ready.add(request.episodeKey);
+        _pump();
+      }),
+    );
+  }
+
+  Future<void> _persistQueued(DownloadRequest request) async {
+    final row = await _repository.findByKey(request.episodeKey);
+    if (row != null) {
+      await _repository.updateStatus(request.episodeKey, DownloadStatus.queued);
+      return;
+    }
+    final path = p.join(
+      request.downloadRoot,
+      request.sourceId,
+      request.subjectId.toString(),
+      request.episodeLabel,
+    );
+    await _repository.upsert(
+      DownloadedEpisodeWrite(
+        sourceId: request.sourceId,
+        subjectId: request.subjectId,
+        episodeKey: request.episodeKey,
+        subjectName: request.subjectName,
+        episodeLabel: request.episodeLabel,
+        localPath: path,
+        episodeDir: path,
+        format: 'mp4',
+        status: DownloadStatus.queued,
+      ),
+    );
   }
 
   Future<void> _failUnsupportedSource(DownloadRequest request) async {
@@ -182,18 +228,80 @@ class DownloadWorker {
   }
 
   void cancel(String episodeKey) {
+    final queued = _queue
+        .where((item) => item.episodeKey == episodeKey)
+        .toList();
     _queue.removeWhere((item) => item.episodeKey == episodeKey);
-    if (_active?.episodeKey == episodeKey) _cancelToken?.cancel();
+    _ready.remove(episodeKey);
+    if (queued.isNotEmpty) {
+      unawaited(_finishQueued(queued.first, pause: false));
+    }
+    _tokens[episodeKey]?.cancel();
   }
 
-  Future<void> _drain() async {
-    while (_queue.isNotEmpty) {
-      _active = _queue.removeAt(0);
-      await _downloadWithStallRetry(_active!);
-      _active = null;
+  Future<void> pause(String episodeKey) async {
+    final queued = _queue
+        .where((item) => item.episodeKey == episodeKey)
+        .toList();
+    _queue.removeWhere((item) => item.episodeKey == episodeKey);
+    _ready.remove(episodeKey);
+    if (queued.isNotEmpty) {
+      await _finishQueued(queued.first, pause: true);
+      return;
     }
-    _idle?.complete();
-    _idle = null;
+    final token = _tokens[episodeKey];
+    if (token != null && !token.isCancelled) {
+      final paused = events.firstWhere(
+        (event) =>
+            event is DownloadPaused && event.request.episodeKey == episodeKey,
+      );
+      token.cancel('paused');
+      await paused;
+    }
+  }
+
+  Future<void> _finishQueued(
+    DownloadRequest request, {
+    required bool pause,
+  }) async {
+    await _pending[request.episodeKey];
+    if (pause) {
+      await _repository.updateStatus(request.episodeKey, DownloadStatus.paused);
+      _events.add(DownloadPaused(request));
+    } else {
+      await _repository.deleteWithFiles(request.episodeKey);
+      _events.add(DownloadCancelled(request));
+    }
+    _pump();
+  }
+
+  void setMaxConcurrent(int value) {
+    _maxConcurrent = value.clamp(1, 3);
+    _pump();
+  }
+
+  void _pump() {
+    while (_queue.isNotEmpty &&
+        _active.length < _maxConcurrent &&
+        _ready.contains(_queue.first.episodeKey)) {
+      final request = _queue.removeAt(0);
+      _ready.remove(request.episodeKey);
+      _active[request.episodeKey] = request;
+      unawaited(_run(request));
+    }
+    if (_queue.isEmpty && _active.isEmpty && _idle != null) {
+      _idle!.complete();
+      _idle = null;
+    }
+  }
+
+  Future<void> _run(DownloadRequest request) async {
+    try {
+      await _downloadWithStallRetry(request);
+    } finally {
+      _active.remove(request.episodeKey);
+      _pump();
+    }
   }
 
   Future<void> _downloadWithStallRetry(DownloadRequest request) async {
@@ -215,7 +323,8 @@ class DownloadWorker {
         request.episodeLabel,
       ),
     );
-    _cancelToken = CancelToken();
+    final cancelToken = CancelToken();
+    _tokens[request.episodeKey] = cancelToken;
     var lastProgressAt = _now();
     final startedAt = lastProgressAt;
     var receivedTotal = 0;
@@ -243,17 +352,17 @@ class DownloadWorker {
           now.difference(startedAt) >= noProgressTimeout) {
         gaveUpDueToZeroBytes = true;
         decided = true;
-        _cancelToken?.cancel(_StallSignal.giveUp);
+        cancelToken.cancel(_StallSignal.giveUp);
         return;
       }
       if (now.difference(lastProgressAt) >= stallTimeout) {
         if (hasRetried) {
           decided = true;
-          _cancelToken?.cancel(_StallSignal.giveUp);
+          cancelToken.cancel(_StallSignal.giveUp);
         } else {
           decided = true;
           _events.add(DownloadStalled(request));
-          _cancelToken?.cancel(_StallSignal.retryOnce);
+          cancelToken.cancel(_StallSignal.retryOnce);
         }
       }
     });
@@ -340,6 +449,7 @@ class DownloadWorker {
         orElse: () => candidates.first,
       );
       final url = await selected.prepare();
+      if (cancelToken.isCancelled) throw cancelToken.cancelError!;
       isHls = Uri.parse(url).path.toLowerCase().endsWith('.m3u8');
       final localPath = isHls
           ? p.join(directory.path, 'playlist.m3u8')
@@ -350,7 +460,7 @@ class DownloadWorker {
               manifestUrl: Uri.parse(url),
               targetDirectory: directory,
               headers: selected.headers,
-              cancelToken: _cancelToken,
+              cancelToken: cancelToken,
               onProgress: onProgress,
             )).fileSizeBytes
           : await _downloadFile(
@@ -359,6 +469,7 @@ class DownloadWorker {
               selected.headers,
               onProgress,
               dio: activeDio,
+              cancelToken: cancelToken,
             );
       await _repository.upsert(
         DownloadedEpisodeWrite(
@@ -376,7 +487,8 @@ class DownloadWorker {
       );
       _events.add(DownloadCompleted(request));
       return _AttemptResult.done;
-    } catch (error) {
+    } catch (caught) {
+      final error = cancelToken.cancelError ?? caught;
       if (error is DioException && CancelToken.isCancel(error)) {
         final reason = error.error;
         if (reason == _StallSignal.retryOnce) {
@@ -403,6 +515,14 @@ class DownloadWorker {
           _events.add(DownloadFailed(request, message));
           return _AttemptResult.done;
         }
+        if (reason == 'paused') {
+          await _repository.updateStatus(
+            request.episodeKey,
+            DownloadStatus.paused,
+          );
+          _events.add(DownloadPaused(request));
+          return _AttemptResult.done;
+        }
         // A real user-initiated cancel() call.
         if (await directory.exists()) await directory.delete(recursive: true);
         await _repository.delete(request.episodeKey);
@@ -427,7 +547,7 @@ class DownloadWorker {
       return _AttemptResult.done;
     } finally {
       watchdog.cancel();
-      _cancelToken = null;
+      _tokens.remove(request.episodeKey);
     }
   }
 
@@ -437,14 +557,29 @@ class DownloadWorker {
     Map<String, String> headers,
     void Function(int received, int total) onProgress, {
     required Dio dio,
+    required CancelToken cancelToken,
   }) async {
-    final response = await dio.download(
+    final partial = File('$path.part');
+    var existingBytes = await partial.exists() ? await partial.length() : 0;
+    Future<Response<ResponseBody>> request() => dio.get<ResponseBody>(
       url,
-      path,
-      cancelToken: _cancelToken,
-      options: Options(headers: headers, validateStatus: (_) => true),
-      onReceiveProgress: onProgress,
+      cancelToken: cancelToken,
+      options: Options(
+        headers: {
+          ...headers,
+          if (existingBytes > 0) 'range': 'bytes=$existingBytes-',
+        },
+        responseType: ResponseType.stream,
+        validateStatus: (_) => true,
+      ),
     );
+    var response = await request();
+    if (response.statusCode == 416 && existingBytes > 0) {
+      await response.data?.stream.drain<void>();
+      await partial.delete();
+      existingBytes = 0;
+      response = await request();
+    }
 
     if (response.statusCode == null ||
         response.statusCode! < 200 ||
@@ -457,12 +592,50 @@ class DownloadWorker {
       throw const DownloadValidationException('源返回了网页而非视频（可能是防盗链或登录失效）');
     }
 
-    final size = await File(path).length();
+    final append = response.statusCode == 206 && existingBytes > 0;
+    final offset = append ? existingBytes : 0;
+    final contentRange = response.headers.value('content-range');
+    if (response.statusCode == 206) {
+      final range = contentRange == null
+          ? null
+          : RegExp(r'^bytes (\d+)-(\d+)/(\d+|\*)$').firstMatch(contentRange);
+      if (range == null || int.parse(range.group(1)!) != offset) {
+        await response.data?.stream.drain<void>();
+        throw const DownloadValidationException('下载源返回了无效的断点范围');
+      }
+    }
+    final totalFromRange = contentRange == null
+        ? null
+        : int.tryParse(contentRange.split('/').last);
+    final contentLength = int.tryParse(
+      response.headers.value('content-length') ?? '',
+    );
+    final total =
+        totalFromRange ?? (contentLength == null ? 0 : offset + contentLength);
+    final sink = await partial.open(
+      mode: append ? FileMode.append : FileMode.write,
+    );
+    final iterator = StreamIterator<List<int>>(response.data!.stream);
+    var size = offset;
+    try {
+      while (await Future.any<bool>([
+        iterator.moveNext(),
+        cancelToken.whenCancel.then((error) => throw error),
+      ])) {
+        await sink.writeFrom(iterator.current);
+        size += iterator.current.length;
+        onProgress(size, total);
+      }
+    } finally {
+      await iterator.cancel();
+      await sink.close();
+    }
     final hasContentLength = response.headers.value('content-length') != null;
     if (size < 100 * 1024 && !hasContentLength) {
       throw const DownloadValidationException('返回内容过小，可能不是视频');
     }
 
+    await partial.rename(path);
     return size;
   }
 }

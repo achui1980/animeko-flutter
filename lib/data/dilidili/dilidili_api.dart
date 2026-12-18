@@ -5,6 +5,7 @@ import 'package:html/parser.dart' as html_parser;
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import 'dilidili_models.dart';
+import 'hls_playlist_sanitizer.dart';
 
 part 'dilidili_api.g.dart';
 
@@ -122,7 +123,7 @@ class DilidiliApi {
         if (url == null || url.isEmpty) continue;
         sources.add(
           DilidiliPlaybackSource(
-            url: url,
+            url: await HlsPlaylistSanitizer(_dio).prepare(url),
             headers: const {'Referer': 'https://dilidili.io/'},
           ),
         );

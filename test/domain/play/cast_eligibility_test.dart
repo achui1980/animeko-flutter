@@ -70,17 +70,39 @@ void main() {
       );
     });
 
-    test('returns false for anime1 (confirmed cookie-blocked)', () {
+    test('anime1 requires an available LAN proxy', () {
       expect(
         isCastable(
           const Anime1PlaybackSource(url: 'https://example.com/a.mp4'),
+        ),
+        isTrue,
+      );
+      expect(
+        isCastable(
+          const Anime1PlaybackSource(url: 'https://example.com/a.mp4'),
+          isMacOS: () => true,
+          lanProxyAvailable: false,
         ),
         isFalse,
       );
     });
 
-    test('returns false for a downloaded local file', () {
-      expect(isCastable(const LocalFilePlaybackSource('/tmp/a.mp4')), isFalse);
+    test('local files require an available LAN proxy', () {
+      expect(
+        isCastable(
+          const LocalFilePlaybackSource('/tmp/a.mp4'),
+          isMacOS: () => true,
+        ),
+        isTrue,
+      );
+      expect(
+        isCastable(
+          const LocalFilePlaybackSource('/tmp/a.mp4'),
+          isMacOS: () => true,
+          lanProxyAvailable: false,
+        ),
+        isFalse,
+      );
     });
 
     test('returns false for any other/unknown source type', () {
@@ -112,6 +134,30 @@ void main() {
   });
 
   group('selectCastableSource', () {
+    test('prefers direct candidates then preferred proxy candidates', () {
+      const local = LocalFilePlaybackSource('/tmp/a.mp4');
+      const anime1 = Anime1PlaybackSource(url: 'https://example.com/a.mp4');
+      const remote = XifanPlaybackSource(url: 'https://example.com/a.mp4');
+      expect(
+        selectCastableSource(
+          const [local, anime1],
+          preferredIndex: 1,
+          isMacOS: () => true,
+        ),
+        same(anime1),
+      );
+      expect(
+        selectCastableSource(
+          const [local, anime1, remote],
+          preferredIndex: 1,
+          isMacOS: () => true,
+        ),
+        same(remote),
+      );
+      expect(isDirectCastable(const _FakeUnknownSource()), isFalse);
+      expect(isLanProxyCastable(const _FakeUnknownSource()), isFalse);
+      expect(isCastable(local, isMacOS: () => false), isFalse);
+    });
     test('returns preferred candidate when it is castable', () {
       const first = XifanPlaybackSource(url: 'https://example.com/line1.m3u8');
       const second = XifanPlaybackSource(url: 'https://example.com/line2.m3u8');
@@ -149,6 +195,7 @@ void main() {
           const [local, anime1],
           preferredIndex: 0,
           isMacOS: () => true,
+          lanProxyAvailable: false,
         ),
         isNull,
       );
