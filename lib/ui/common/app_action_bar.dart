@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 
-/// The shared "我的收藏" (collection) shortcut icon button used by
+/// The shared watch history shortcut icon button used by
 /// `AppBar.actions` on non-collection screens.
 ///
 /// Hidden when already on `/collection` so icons never stack redundantly,
@@ -13,9 +13,9 @@ List<Widget> buildStandardActions(BuildContext context) {
   }
   return [
     IconButton(
-      icon: const Icon(Icons.bookmark),
-      tooltip: '我的收藏',
-      onPressed: () => context.go('/collection'),
+      icon: const Icon(Icons.history),
+      tooltip: '观看历史',
+      onPressed: () => context.go('/collection?tab=history'),
     ),
   ];
 }

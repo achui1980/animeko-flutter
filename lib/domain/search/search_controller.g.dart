@@ -129,7 +129,7 @@ final class SearchControllerProvider
   SearchController create() => SearchController();
 }
 
-String _$searchControllerHash() => r'6ad2e90f3a1ce2e90f26aa9979f18398ac9323f2';
+String _$searchControllerHash() => r'bf390dc48eca9b22713dcd31c8b651392ce12c83';
 
 abstract class _$SearchController extends $AsyncNotifier<SearchState> {
   FutureOr<SearchState> build();

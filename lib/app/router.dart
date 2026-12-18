@@ -88,7 +88,10 @@ GoRouter appRouter(Ref ref) {
             routes: [
               GoRoute(
                 path: '/collection',
-                builder: (context, state) => const MyCollectionScreen(),
+                builder: (context, state) => MyCollectionScreen(
+                  initialShowHistory:
+                      state.uri.queryParameters['tab'] == 'history',
+                ),
               ),
             ],
           ),
@@ -96,7 +99,8 @@ GoRouter appRouter(Ref ref) {
             routes: [
               GoRoute(
                 path: '/search',
-                builder: (context, state) => const SearchScreen(),
+                builder: (context, state) =>
+                    SearchScreen(initialTag: state.uri.queryParameters['tag']),
               ),
             ],
           ),

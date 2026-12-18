@@ -203,6 +203,19 @@ class SearchController extends _$SearchController {
     );
   }
 
+  /// Replaces the active tags and searches immediately.
+  Future<void> applySingleTag(String tag) async {
+    final trimmed = tag.trim();
+    if (trimmed.isEmpty) return;
+    _debounce?.cancel();
+    _tags = [trimmed];
+    final gen = ++_requestGeneration;
+    await _runFirstPage(
+      generation: gen,
+      recordHistory: _query.trim().isNotEmpty,
+    );
+  }
+
   /// Resets sort to [SearchSortBy.relevance] and clears all selected tags.
   Future<void> clearFilters() async {
     _debounce?.cancel();

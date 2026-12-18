@@ -338,7 +338,7 @@ void main() {
     await tester.pumpWidget(_wrap(const []));
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.bookmark), findsOneWidget);
+    expect(find.byIcon(Icons.history), findsOneWidget);
   });
 
   testWidgets('AppBar title is 追番日历', (tester) async {

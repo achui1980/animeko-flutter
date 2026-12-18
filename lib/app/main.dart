@@ -10,6 +10,7 @@ import 'package:media_kit/media_kit.dart';
 import '../data/settings/proxy_dio_config.dart';
 import '../data/torrent/rqbit_engine.dart';
 import '../domain/auth/auth_controller.dart';
+import '../domain/download/download_queue_controller.dart';
 import '../domain/settings/dynamic_color_controller.dart';
 import '../domain/settings/proxy_settings_controller.dart';
 import '../domain/settings/seed_color_controller.dart';
@@ -20,8 +21,7 @@ import 'theme/app_theme.dart';
 Future<void> main() async {
   // Must run before any platform-channel plugin use (e.g. the
   // flutter_secure_storage read inside restoreSession() below), since
-  // that call happens before runApp(), which is what normally performs
-  // this initialization implicitly.
+  // initialization starts before runApp() would normally perform it.
   WidgetsFlutterBinding.ensureInitialized();
 
   // Must run before any Player() is constructed (see
@@ -49,7 +49,8 @@ Future<void> main() async {
   // because that can hit the network to refresh the session.
   installProxyHttpOverrides(container);
 
-  await container.read(authControllerProvider.notifier).restoreSession();
+  unawaited(container.read(authControllerProvider.notifier).restoreSession());
+  unawaited(container.read(downloadQueueControllerProvider.future));
   unawaited(RqbitEngine.cleanupStaleTempDirs());
 
   runApp(

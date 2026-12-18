@@ -1,6 +1,11 @@
 // test/app/router_test.dart
 import 'package:animeko_flutter/app/router.dart';
 import 'package:animeko_flutter/data/user/user_models.dart';
+import 'package:animeko_flutter/data/search/search_api.dart';
+import 'package:animeko_flutter/data/search/search_models.dart';
+import 'package:animeko_flutter/data/search/search_sort_by.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:animeko_flutter/domain/auth/auth_controller.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
 import 'package:animeko_flutter/domain/home/home_recommendations_controller.dart';
@@ -12,6 +17,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
+
+class _MockSearchApi extends Mock implements SearchApi {}
 
 /// A minimal fake that lets the test drive [AuthController]'s state
 /// directly, mirroring the `_FakeAuthController` pattern already used in
@@ -52,6 +59,53 @@ final _homeNetworkOverrides = [
 ];
 
 void main() {
+  testWidgets('history and tag query routes select requested content', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final api = _MockSearchApi();
+    when(
+      () => api.search(
+        keywords: '',
+        tags: ['奇幻'],
+        sortBy: SearchSortBy.relevance,
+        offset: 0,
+        limit: 20,
+      ),
+    ).thenAnswer((_) async => SearchResponse(items: const []));
+    final container = ProviderContainer(
+      overrides: [
+        authControllerProvider.overrideWith(() => _FakeAuthController()),
+        searchApiProvider.overrideWithValue(api),
+        ..._homeNetworkOverrides,
+      ],
+    );
+    addTearDown(container.dispose);
+    final subscription = container.listen(appRouterProvider, (_, _) {});
+    addTearDown(subscription.close);
+    final router = container.read(appRouterProvider);
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pump();
+    router.go('/collection?tab=history');
+    await tester.pumpAndSettle();
+    expect(find.text('暂无观看记录'), findsOneWidget);
+    router.go('/search?tag=${Uri.encodeQueryComponent('奇幻')}');
+    await tester.pumpAndSettle();
+    verify(
+      () => api.search(
+        keywords: '',
+        tags: ['奇幻'],
+        sortBy: SearchSortBy.relevance,
+        offset: 0,
+        limit: 20,
+      ),
+    ).called(1);
+  });
   testWidgets(
     'guest (unauthenticated) user lands directly on Home -- no forced '
     'login wall',

@@ -123,6 +123,51 @@ void main() {
     registerFallbackValue(SearchSortBy.relevance);
   });
 
+  testWidgets('changing initial tag preserves the query and searches once', (
+    tester,
+  ) async {
+    final api = _MockSearchApi();
+    final history = _InMemorySearchHistoryRepository();
+    when(
+      () => api.search(
+        keywords: any(named: 'keywords'),
+        tags: any(named: 'tags'),
+        sortBy: any(named: 'sortBy'),
+        offset: any(named: 'offset'),
+        limit: any(named: 'limit'),
+      ),
+    ).thenAnswer((_) async => SearchResponse(items: []));
+    Widget screen(String tag) => ProviderScope(
+      overrides: [
+        searchApiProvider.overrideWithValue(api),
+        searchHistoryRepositoryProvider.overrideWithValue(history),
+        searchDebounceDurationProvider.overrideWithValue(Duration.zero),
+      ],
+      child: MaterialApp(home: SearchScreen(initialTag: tag)),
+    );
+    await tester.pumpWidget(screen('奇幻'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField).first, 'Frieren');
+    await tester.pumpAndSettle();
+    clearInteractions(api);
+    await tester.pumpWidget(screen('科幻'));
+    await tester.pumpAndSettle();
+    verify(
+      () => api.search(
+        keywords: 'Frieren',
+        tags: ['科幻'],
+        sortBy: SearchSortBy.relevance,
+        offset: 0,
+        limit: 20,
+      ),
+    ).called(1);
+    verifyNoMoreInteractions(api);
+    expect(
+      tester.widget<TextField>(find.byType(TextField).first).controller!.text,
+      'Frieren',
+    );
+  });
+
   testWidgets('shows search results as AnimeListItem', (tester) async {
     const results = [
       SubjectCard(
@@ -159,7 +204,7 @@ void main() {
     await tester.pumpWidget(_wrapWithState(const SearchState()));
     await tester.pumpAndSettle();
 
-    expect(find.byIcon(Icons.bookmark), findsOneWidget);
+    expect(find.byIcon(Icons.history), findsOneWidget);
     expect(find.text('搜索番剧名称、标签或原名...'), findsOneWidget);
   });
 

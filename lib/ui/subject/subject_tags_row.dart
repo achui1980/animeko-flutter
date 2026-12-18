@@ -1,5 +1,6 @@
 // lib/ui/subject/subject_tags_row.dart
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../data/search/search_models.dart' show SubjectTag;
 import '../common/tag_chip.dart';
@@ -13,10 +14,16 @@ import '../common/tag_chip.dart';
 /// page down several extra rows. Tapping the "更多" chip reveals the
 /// rest.
 class SubjectTagsRow extends StatefulWidget {
-  const SubjectTagsRow({super.key, required this.tags, this.maxVisible = 12});
+  const SubjectTagsRow({
+    super.key,
+    required this.tags,
+    this.maxVisible = 12,
+    this.onTagTap,
+  });
 
   final List<SubjectTag> tags;
   final int maxVisible;
+  final ValueChanged<String>? onTagTap;
 
   @override
   State<SubjectTagsRow> createState() => _SubjectTagsRowState();
@@ -36,7 +43,23 @@ class _SubjectTagsRowState extends State<SubjectTagsRow> {
       spacing: 8,
       runSpacing: 8,
       children: [
-        for (final tag in visible) TagChip(label: '${tag.name} ${tag.count}'),
+        for (final tag in visible)
+          MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              onTap: () {
+                final callback = widget.onTagTap;
+                if (callback != null) {
+                  callback(tag.name);
+                } else if (GoRouter.maybeOf(context) != null) {
+                  context.go(
+                    '/search?tag=${Uri.encodeQueryComponent(tag.name)}',
+                  );
+                }
+              },
+              child: TagChip(label: '${tag.name} ${tag.count}'),
+            ),
+          ),
         if (overflowing)
           GestureDetector(
             onTap: () => setState(() => _expanded = true),

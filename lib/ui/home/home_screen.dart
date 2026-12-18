@@ -16,6 +16,7 @@ import '../common/login_prompt_view.dart';
 import '../download/download_badge_button.dart';
 import '../download/download_panel.dart';
 import '../subject/subject_navigation.dart';
+import 'continue_watching_section.dart';
 import 'trending_carousel.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -28,6 +29,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _loadingMore = false;
   bool _loadMoreFailed = false;
+  int _historyRefreshVersion = 0;
 
   Future<void> _loadMore() async {
     setState(() {
@@ -54,6 +56,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     setState(() {
       _loadingMore = false;
       _loadMoreFailed = false;
+      _historyRefreshVersion++;
     });
   }
 
@@ -111,11 +114,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     final queue =
                         ref.watch(downloadQueueControllerProvider).value ??
                         const <String, DownloadQueueItem>{};
+                    final activeCount = queue.values
+                        .where(
+                          (item) =>
+                              item.status == DownloadQueueStatus.queued ||
+                              item.status == DownloadQueueStatus.downloading,
+                        )
+                        .length;
                     return DownloadBadgeButton(
-                      downloadState: queue.isEmpty
+                      downloadState: activeCount == 0
                           ? DownloadButtonState.idle
                           : DownloadButtonState.downloading,
-                      activeCount: queue.length,
+                      activeCount: activeCount,
                       onTap: () => showModalBottomSheet<void>(
                         context: context,
                         isScrollControlled: true,
@@ -133,6 +143,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
               child: _TrendingSection(
                 trending: trending,
                 onRetry: () => ref.invalidate(trendingProvider),
+              ),
+            ),
+            SliverToBoxAdapter(
+              child: ContinueWatchingSection(
+                refreshVersion: _historyRefreshVersion,
               ),
             ),
             const SliverToBoxAdapter(child: _SectionTitle('为你推荐')),

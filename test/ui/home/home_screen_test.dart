@@ -1,5 +1,8 @@
 import 'package:animeko_flutter/domain/auth/auth_controller.dart';
+import 'package:animeko_flutter/data/play/watch_history_storage.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
+import 'package:animeko_flutter/domain/download/download_queue_controller.dart';
+import 'package:animeko_flutter/ui/download/download_badge_button.dart';
 import 'package:animeko_flutter/domain/home/home_recommendations_controller.dart';
 import 'package:animeko_flutter/domain/home/trending_controller.dart';
 import 'package:animeko_flutter/domain/subject_card.dart';
@@ -9,6 +12,7 @@ import 'package:animeko_flutter/ui/home/trending_carousel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeAuthenticatedController extends AuthController {
   @override
@@ -18,6 +22,18 @@ class _FakeAuthenticatedController extends AuthController {
 class _FakeUnauthenticatedController extends AuthController {
   @override
   AuthState build() => const AuthUnauthenticated();
+}
+
+class _FakeQueue extends DownloadQueueController {
+  @override
+  Future<Map<String, DownloadQueueItem>> build() async => {
+    'queued': const DownloadQueueItem(status: DownloadQueueStatus.queued),
+    'downloading': const DownloadQueueItem(
+      status: DownloadQueueStatus.downloading,
+    ),
+    'completed': const DownloadQueueItem(status: DownloadQueueStatus.completed),
+    'failed': const DownloadQueueItem(status: DownloadQueueStatus.failed),
+  };
 }
 
 class _FakeHomeRecommendationsController extends HomeRecommendationsController {
@@ -98,6 +114,104 @@ Widget _wrap(Widget child) {
 }
 
 void main() {
+  testWidgets('refresh reloads watch history', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = WatchHistoryStorage(await SharedPreferences.getInstance());
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(
+            () => _FakeUnauthenticatedController(),
+          ),
+          trendingProvider.overrideWith((ref) async => const []),
+          watchHistoryStorageProvider.overrideWith((ref) async => storage),
+        ],
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('继续观看'), findsNothing);
+    await storage.upsert(
+      const WatchHistoryEntry(
+        subjectId: 7,
+        subjectName: 'New history',
+        episodeTitle: 'Episode',
+        sourceId: 'source',
+        positionMs: 1,
+        durationMs: 2,
+        updatedAtMillis: 1,
+      ),
+    );
+    await tester.tap(find.byTooltip('刷新'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('New history'), findsOneWidget);
+  });
+  testWidgets('shows continue watching and removes its history entry', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = WatchHistoryStorage(await SharedPreferences.getInstance());
+    await storage.upsert(
+      const WatchHistoryEntry(
+        subjectId: 7,
+        subjectName: 'Test show',
+        episodeTitle: 'Episode 3',
+        sourceId: 'source',
+        positionMs: 50,
+        durationMs: 100,
+        updatedAtMillis: 1,
+      ),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(
+            () => _FakeUnauthenticatedController(),
+          ),
+          trendingProvider.overrideWith((ref) async => const []),
+          watchHistoryStorageProvider.overrideWith((ref) async => storage),
+        ],
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('继续观看'), findsOneWidget);
+    expect(find.text('Test show'), findsOneWidget);
+    expect(find.textContaining('Episode 3'), findsOneWidget);
+    expect(find.textContaining('50%'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('remove_continue_7')));
+    await tester.pump();
+    await tester.pump();
+    expect(await storage.getAll(), isEmpty);
+    expect(find.text('继续观看'), findsNothing);
+  });
+  testWidgets('download badge counts only queued and downloading items', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(
+            () => _FakeUnauthenticatedController(),
+          ),
+          trendingProvider.overrideWith((ref) async => const []),
+          downloadQueueControllerProvider.overrideWith(() => _FakeQueue()),
+        ],
+        child: const MaterialApp(home: HomeScreen()),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    final badge = tester.widget<DownloadBadgeButton>(
+      find.byType(DownloadBadgeButton),
+    );
+    expect(badge.activeCount, 2);
+    expect(badge.downloadState, DownloadButtonState.downloading);
+  });
   // Bounded pumps, not pumpAndSettle(): TrendingCarousel owns a
   // Timer.periodic that keeps scheduling frames every simulated 5
   // seconds for as long as the widget stays mounted, so pumpAndSettle()
@@ -123,7 +237,7 @@ void main() {
     await tester.pump();
     await tester.pump();
 
-    expect(find.byIcon(Icons.bookmark), findsOneWidget);
+    expect(find.byIcon(Icons.history), findsOneWidget);
   });
 
   testWidgets(

@@ -3,9 +3,37 @@ import 'package:animeko_flutter/ui/common/tag_chip.dart';
 import 'package:animeko_flutter/ui/subject/subject_tags_row.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 
 void main() {
   group('SubjectTagsRow', () {
+    testWidgets('tag navigates to a search with the decoded tag', (
+      tester,
+    ) async {
+      final router = GoRouter(
+        routes: [
+          GoRoute(
+            path: '/',
+            builder: (_, _) => const Scaffold(
+              body: SubjectTagsRow(
+                tags: [SubjectTag(name: '奇幻 & TV', count: 2)],
+              ),
+            ),
+          ),
+          GoRoute(
+            path: '/search',
+            builder: (_, state) => Scaffold(
+              body: Text(state.uri.queryParameters['tag'] ?? 'missing'),
+            ),
+          ),
+        ],
+      );
+      addTearDown(router.dispose);
+      await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+      await tester.tap(find.text('奇幻 & TV 2'));
+      await tester.pumpAndSettle();
+      expect(find.text('奇幻 & TV'), findsOneWidget);
+    });
     testWidgets('renders a TagChip per tag with "name count" labels', (
       tester,
     ) async {

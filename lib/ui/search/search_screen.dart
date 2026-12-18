@@ -34,7 +34,9 @@ const _sortDisplayOrder = <SearchSortBy>[
 ];
 
 class SearchScreen extends ConsumerStatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, this.initialTag});
+
+  final String? initialTag;
 
   @override
   ConsumerState<SearchScreen> createState() => _SearchScreenState();
@@ -42,6 +44,28 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final _controller = TextEditingController();
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleTag(widget.initialTag);
+  }
+
+  @override
+  void didUpdateWidget(covariant SearchScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTag != widget.initialTag) {
+      _scheduleTag(widget.initialTag);
+    }
+  }
+
+  void _scheduleTag(String? tag) {
+    if (tag == null || tag.trim().isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || widget.initialTag != tag) return;
+      ref.read(searchControllerProvider.notifier).applySingleTag(tag);
+    });
+  }
 
   @override
   void dispose() {

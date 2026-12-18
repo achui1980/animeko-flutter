@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 
 void main() {
-  testWidgets('buildStandardActions returns a single collection icon button', (
+  testWidgets('buildStandardActions returns a single history icon button', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -16,7 +16,7 @@ void main() {
       ),
     );
 
-    expect(find.byIcon(Icons.bookmark), findsOneWidget);
+    expect(find.byIcon(Icons.history), findsOneWidget);
     expect(find.byType(IconButton), findsOneWidget);
   });
 
@@ -37,7 +37,7 @@ void main() {
             path: '/collection',
             builder: (context, state) => Scaffold(
               appBar: AppBar(actions: buildStandardActions(context)),
-              body: const Text('Collection'),
+              body: Text('Collection ${state.uri.queryParameters['tab']}'),
             ),
           ),
         ],
@@ -47,13 +47,13 @@ void main() {
       await tester.pumpWidget(MaterialApp.router(routerConfig: router));
       await tester.pumpAndSettle();
 
-      expect(find.byIcon(Icons.bookmark), findsOneWidget);
+      expect(find.byIcon(Icons.history), findsOneWidget);
 
-      await tester.tap(find.byIcon(Icons.bookmark));
+      await tester.tap(find.byIcon(Icons.history));
       await tester.pumpAndSettle();
 
-      expect(find.text('Collection'), findsOneWidget);
-      expect(find.byIcon(Icons.bookmark), findsNothing);
+      expect(find.text('Collection history'), findsOneWidget);
+      expect(find.byIcon(Icons.history), findsNothing);
     },
   );
 }
