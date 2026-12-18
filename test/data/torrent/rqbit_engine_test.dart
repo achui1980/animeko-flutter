@@ -153,6 +153,72 @@ void main() {
       engine = RqbitEngine.forTesting(dio, port: 3030);
     });
 
+    test(
+      'selectOnlyFiles sends selected indices and tolerates failure',
+      () async {
+        when(
+          () => dio.post<dynamic>(any(), data: any(named: 'data')),
+        ).thenAnswer((_) async => _jsonResponse({}));
+        await engine.selectOnlyFiles(7, [2]);
+        verify(
+          () => dio.post<dynamic>(
+            'http://127.0.0.1:3030/torrents/7/update_only_files',
+            data: {
+              'only_files': [2],
+            },
+          ),
+        ).called(1);
+        when(
+          () => dio.post<dynamic>(any(), data: any(named: 'data')),
+        ).thenThrow(StateError('unsupported'));
+        await expectLater(engine.selectOnlyFiles(7, [2]), completes);
+      },
+    );
+
+    test('parses v9 live torrent stats and tolerates missing engine', () async {
+      when(() => dio.get<Map<String, dynamic>>(any())).thenAnswer(
+        (_) async => _jsonResponse({
+          'state': 'live',
+          'progress_bytes': 25,
+          'total_bytes': 100,
+          'finished': false,
+          'live': {
+            'download_speed': {'mbps': 1.5, 'human_readable': '1.50 MiB/s'},
+            'snapshot': {
+              'peer_stats': {'live': 5, 'connecting': 3},
+            },
+          },
+        }),
+      );
+      final stats = (await engine.getTorrentStats(7))!;
+      expect(stats.state, 'live');
+      expect(stats.progressFraction, .25);
+      expect(stats.downloadSpeedBytesPerSec, 1572864);
+      expect(stats.speedHumanReadable, '1.50 MiB/s');
+      expect(stats.livePeers, 5);
+      expect(stats.connectingPeers, 3);
+      expect(stats.finished, isFalse);
+      expect(await RqbitEngine().getTorrentStats(7), isNull);
+    });
+
+    test('parses top-level byte speeds and peers', () async {
+      when(() => dio.get<Map<String, dynamic>>(any())).thenAnswer(
+        (_) async => _jsonResponse({
+          'state': 'paused',
+          'total_bytes': 0,
+          'download_speed': {'bytes_per_sec': 1024},
+          'peers': {'live': 2, 'connecting': 1},
+          'finished': true,
+        }),
+      );
+      final stats = (await engine.getTorrentStats(7))!;
+      expect(stats.downloadSpeedBytesPerSec, 1024);
+      expect(stats.progressFraction, 0);
+      expect(stats.livePeers, 2);
+      expect(stats.connectingPeers, 1);
+      expect(stats.finished, isTrue);
+    });
+
     test('addTorrent POSTs raw bytes to /torrents', () async {
       when(
         () => dio.post<Map<String, dynamic>>(any(), data: any(named: 'data')),
