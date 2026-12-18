@@ -1,8 +1,10 @@
 import 'package:animeko_flutter/data/play/last_played_episode_storage.dart';
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
 import 'package:animeko_flutter/domain/subject/continue_watching_controller.dart';
+import 'package:animeko_flutter/domain/subject/subject_episode_progress_controller.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -11,14 +13,24 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class MockSubjectApi extends Mock implements SubjectApi {}
 
-SubjectEpisode episode({required int id, required num sort}) => SubjectEpisode(
+class FailingProgress extends SubjectEpisodeProgressController {
+  @override
+  Future<Map<int, EpisodeWatchStatus>> build(int subjectId) async =>
+      throw StateError('progress unavailable');
+}
+
+SubjectEpisode episode({
+  required int id,
+  required num sort,
+  String airdate = '2026-01-01',
+}) => SubjectEpisode(
   episodeId: id,
   sort: sort,
   ep: sort.toString(),
   type: 'MAIN',
   name: 'ep$id',
   nameCn: '',
-  airdate: '2026-01-01',
+  airdate: airdate,
 );
 
 SubjectDetail detailWith(List<SubjectEpisode>? episodes) => SubjectDetail(
@@ -51,6 +63,151 @@ void main() {
 
   Future<SubjectEpisode?> read() =>
       container.read(continueWatchingProvider(subjectId: 1).future);
+
+  Future<SubjectEpisode?> readWithProgress() async {
+    final subscription = container.listen(
+      subjectEpisodeProgressControllerProvider(1),
+      (_, _) {},
+    );
+    try {
+      await container.read(subjectEpisodeProgressControllerProvider(1).future);
+      return await read();
+    } finally {
+      subscription.close();
+    }
+  }
+
+  test(
+    'advances to the next aired episode after the stored episode is watched',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 11,
+        'episodeProgress:1': '{"11":2}',
+      });
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async =>
+            detailWith([episode(id: 11, sort: 1), episode(id: 12, sort: 2)]),
+      );
+      createContainer();
+      expect((await readWithProgress())?.episodeId, 12);
+    },
+  );
+
+  test(
+    'uses the last watched episode when the next episode is unaired',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 11,
+        'episodeProgress:1': '{"11":2}',
+      });
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async => detailWith([
+          episode(id: 11, sort: 1),
+          episode(id: 12, sort: 2, airdate: '2099-01-01'),
+        ]),
+      );
+      createContainer();
+      expect((await readWithProgress())?.episodeId, 11);
+    },
+  );
+
+  test(
+    'uses synced progress to advance without a local last played id',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'episodeProgress:1': '{"11":2,"12":2,"13":2}',
+      });
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async => detailWith([
+          for (var i = 1; i <= 4; i++) episode(id: 10 + i, sort: i),
+        ]),
+      );
+      createContainer();
+      expect((await readWithProgress())?.episodeId, 14);
+    },
+  );
+
+  test(
+    'skips watched and future episodes and accepts missing or malformed dates',
+    () async {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 11,
+        'episodeProgress:1': '{"11":2,"12":2}',
+      });
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async => detailWith([
+          episode(id: 11, sort: 1),
+          episode(id: 12, sort: 2),
+          episode(id: 13, sort: 3, airdate: '2099-01-01'),
+          episode(id: 14, sort: 4, airdate: 'invalid'),
+        ]),
+      );
+      createContainer();
+      expect((await readWithProgress())?.episodeId, 14);
+    },
+  );
+
+  test('treats a blank date and today as aired', () async {
+    final today = DateTime.now();
+    final todayText =
+        '${today.year.toString().padLeft(4, '0')}-${today.month.toString().padLeft(2, '0')}-${today.day.toString().padLeft(2, '0')}';
+    for (final date in [todayText, '   ']) {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 11,
+        'episodeProgress:1': '{"11":2}',
+      });
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async => detailWith([
+          episode(id: 11, sort: 1),
+          episode(id: 12, sort: 2, airdate: date),
+        ]),
+      );
+      createContainer();
+      expect(
+        (await readWithProgress())?.episodeId,
+        12,
+        reason: 'airdate $date',
+      );
+    }
+  });
+
+  test('stale or failed last-played reads still use synced progress', () async {
+    for (final isFailure in [false, true]) {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 999,
+        'episodeProgress:1': '{"11":2}',
+      });
+      when(() => api.getSubject(1)).thenAnswer(
+        (_) async =>
+            detailWith([episode(id: 11, sort: 1), episode(id: 12, sort: 2)]),
+      );
+      createContainer(
+        overrides: [
+          if (isFailure)
+            lastPlayedEpisodeStorageProvider.overrideWith(
+              (ref) async => throw StateError('storage unavailable'),
+            ),
+        ],
+      );
+      expect((await readWithProgress())?.episodeId, 12);
+    }
+  });
+
+  test('progress errors preserve the stored episode', () async {
+    SharedPreferences.setMockInitialValues({'lastPlayedEpisode:1': 12});
+    when(() => api.getSubject(1)).thenAnswer(
+      (_) async =>
+          detailWith([episode(id: 11, sort: 1), episode(id: 12, sort: 2)]),
+    );
+    createContainer(
+      overrides: [
+        subjectEpisodeProgressControllerProvider(
+          1,
+        ).overrideWith(FailingProgress.new),
+      ],
+    );
+    expect((await read())?.episodeId, 12);
+  });
 
   test('returns the first episode when nothing has been played', () async {
     when(() => api.getSubject(1)).thenAnswer(

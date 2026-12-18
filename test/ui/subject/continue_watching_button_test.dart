@@ -1,8 +1,13 @@
+import 'dart:async';
+
+import 'package:animeko_flutter/data/auth/secure_token_storage.dart';
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/domain/subject/continue_watching_controller.dart';
+import 'package:animeko_flutter/domain/subject/subject_episode_progress_controller.dart';
 import 'package:animeko_flutter/ui/subject/continue_watching_button.dart';
 import 'package:animeko_flutter/ui/subject/episode_playback_sheet.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +17,17 @@ import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class MockSubjectApi extends Mock implements SubjectApi {}
+
+class MockSecureTokenStorage extends Mock implements SecureTokenStorage {}
+
+class PendingProgress extends SubjectEpisodeProgressController {
+  PendingProgress(this.completer);
+
+  final Completer<Map<int, EpisodeWatchStatus>> completer;
+
+  @override
+  Future<Map<int, EpisodeWatchStatus>> build(int subjectId) => completer.future;
+}
 
 /// Serves a fixed scraper result set so `EpisodePlaybackSheet` resolves
 /// without touching the network.
@@ -31,39 +47,46 @@ class StubEpisodesController extends SubjectEpisodesController {
 /// the two fields this widget juggles (it matches the target on `episodeId`
 /// and renders the label from `sort`), so keeping them distinct stops an
 /// assertion that reads the wrong one from passing by coincidence.
-SubjectEpisode ep(int n) => SubjectEpisode(
+SubjectEpisode ep(int n, {String airdate = '2026-01-01'}) => SubjectEpisode(
   episodeId: 100 + n,
   sort: n,
   ep: '$n',
   type: 'MAIN',
   name: 'E$n',
   nameCn: '第$n集',
-  airdate: '2026-01-01',
+  airdate: airdate,
 );
 
-SubjectDetail detailWithEpisodes() => SubjectDetail(
-  id: 1,
-  name: 'A',
-  nameCn: 'A-cn',
-  summary: 'summary',
-  airDate: '2026-01-01',
-  tags: const [],
-  selfRating: const SelfRating(score: 0, tags: [], isPrivate: false),
-  episodes: [ep(1), ep(2), ep(3)],
-);
+SubjectDetail detailWithEpisodes([List<SubjectEpisode>? episodes]) =>
+    SubjectDetail(
+      id: 1,
+      name: 'A',
+      nameCn: 'A-cn',
+      summary: 'summary',
+      airDate: '2026-01-01',
+      tags: const [],
+      selfRating: const SelfRating(score: 0, tags: [], isPrivate: false),
+      episodes: episodes ?? [ep(1), ep(2), ep(3)],
+    );
 
 void main() {
   late MockSubjectApi api;
+  late MockSecureTokenStorage tokenStorage;
 
   setUp(() {
     api = MockSubjectApi();
+    tokenStorage = MockSecureTokenStorage();
+    when(() => tokenStorage.readSession()).thenAnswer((_) async => null);
     when(() => api.getSubject(1)).thenAnswer((_) async => detailWithEpisodes());
   });
 
   Future<void> pumpButton(WidgetTester tester) async {
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [subjectApiProvider.overrideWithValue(api)],
+        overrides: [
+          subjectApiProvider.overrideWithValue(api),
+          secureTokenStorageProvider.overrideWithValue(tokenStorage),
+        ],
         child: const MaterialApp(
           home: Scaffold(
             body: ContinueWatchingButton(subjectId: 1, subjectName: 'A-cn'),
@@ -82,6 +105,34 @@ void main() {
     expect(find.text('开始观看'), findsOneWidget);
   });
 
+  testWidgets('renders while progress loads and updates when it arrives', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    final progress = Completer<Map<int, EpisodeWatchStatus>>();
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          subjectApiProvider.overrideWithValue(api),
+          subjectEpisodeProgressControllerProvider(
+            1,
+          ).overrideWith(() => PendingProgress(progress)),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: ContinueWatchingButton(subjectId: 1, subjectName: 'A-cn'),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('开始观看'), findsOneWidget);
+
+    progress.complete({101: EpisodeWatchStatus.watched});
+    await tester.pumpAndSettle();
+    expect(find.text('继续观看 第 2 集'), findsOneWidget);
+  });
+
   testWidgets('shows 继续观看 第 N 集 for a stored episode', (tester) async {
     SharedPreferences.setMockInitialValues({'lastPlayedEpisode:1': 103});
 
@@ -89,6 +140,73 @@ void main() {
 
     expect(find.text('继续观看 第 3 集'), findsOneWidget);
   });
+
+  testWidgets(
+    'shows the next episode as resumed after the stored one is watched',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 101,
+        'episodeProgress:1': '{"101":2}',
+      });
+      await pumpButton(tester);
+      expect(find.text('继续观看 第 2 集'), findsOneWidget);
+    },
+  );
+
+  testWidgets('keeps the stored episode when the next episode is unaired', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'lastPlayedEpisode:1': 101,
+      'episodeProgress:1': '{"101":2}',
+    });
+    when(() => api.getSubject(1)).thenAnswer(
+      (_) async => detailWithEpisodes([ep(1), ep(2, airdate: '2099-01-01')]),
+    );
+    await pumpButton(tester);
+    expect(find.text('继续观看 第 1 集'), findsOneWidget);
+  });
+
+  testWidgets('shows episode four as resumed from synced watched progress', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'episodeProgress:1': '{"101":2,"102":2,"103":2}',
+    });
+    when(
+      () => api.getSubject(1),
+    ).thenAnswer((_) async => detailWithEpisodes([ep(1), ep(2), ep(3), ep(4)]));
+    await pumpButton(tester);
+    expect(find.text('继续观看 第 4 集'), findsOneWidget);
+  });
+
+  testWidgets('updates when the current episode is marked watched', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({'lastPlayedEpisode:1': 101});
+    await pumpButton(tester);
+    expect(find.text('继续观看 第 1 集'), findsOneWidget);
+
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(ContinueWatchingButton)),
+    );
+    await container
+        .read(subjectEpisodeProgressControllerProvider(1).notifier)
+        .setEpisodeStatus(101, EpisodeWatchStatus.watched);
+    await tester.pumpAndSettle();
+    expect(find.text('继续观看 第 2 集'), findsOneWidget);
+  });
+
+  testWidgets(
+    'shows start when last-played storage contains an invalid value',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({
+        'lastPlayedEpisode:1': 'invalid',
+      });
+      await pumpButton(tester);
+      expect(find.text('开始观看'), findsOneWidget);
+    },
+  );
 
   testWidgets('shows 开始观看 when the stored episode no longer exists', (
     tester,
@@ -143,6 +261,7 @@ void main() {
       ProviderScope(
         overrides: [
           subjectApiProvider.overrideWithValue(api),
+          secureTokenStorageProvider.overrideWithValue(tokenStorage),
           continueWatchingProvider(
             subjectId: 1,
           ).overrideWith((ref) async => ep(999)),
@@ -183,6 +302,7 @@ void main() {
       ProviderScope(
         overrides: [
           subjectApiProvider.overrideWithValue(api),
+          secureTokenStorageProvider.overrideWithValue(tokenStorage),
           subjectEpisodesControllerProvider(
             subjectId: 1,
             subjectName: 'A-cn',

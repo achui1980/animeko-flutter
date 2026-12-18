@@ -1,5 +1,6 @@
 // test/domain/settings/app_update_controller_test.dart
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:animeko_flutter/domain/settings/app_update_controller.dart';
@@ -53,6 +54,43 @@ Dio _dioThrowing(DioException Function(RequestOptions options) errorBuilder) {
 }
 
 void main() {
+  test('current app version matches pubspec version', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    final match = RegExp(
+      r'^version:\s*(\d+\.\d+\.\d+)(?:\+\d+)?\s*$',
+      multiLine: true,
+    ).firstMatch(pubspec);
+    expect(
+      match,
+      isNotNull,
+      reason: 'pubspec.yaml must declare a semantic version',
+    );
+    expect(kCurrentAppVersion, match!.group(1));
+  });
+
+  test(
+    'version sync gate accepts matching tags and rejects mismatches',
+    () {
+      for (final tag in [
+        'v$kCurrentAppVersion',
+        'v$kCurrentAppVersion-build.6',
+      ]) {
+        final result = Process.runSync('bash', [
+          'scripts/check_version_sync.sh',
+          tag,
+        ]);
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+      }
+      final mismatch = Process.runSync('bash', [
+        'scripts/check_version_sync.sh',
+        'v$kCurrentAppVersion.999',
+      ]);
+      expect(mismatch.exitCode, isNot(0));
+      expect('${mismatch.stderr}', contains('$kCurrentAppVersion.999'));
+    },
+    skip: Platform.isWindows ? 'Shell gate is exercised by macOS CI' : false,
+  );
+
   group('compareSemanticVersions', () {
     test('treats v-prefix and +build metadata as equal', () {
       expect(compareSemanticVersions('v1.2.1', '1.2.1'), 0);
