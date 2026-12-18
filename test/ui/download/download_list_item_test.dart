@@ -20,6 +20,26 @@ DownloadedEpisodeSummary _row({required String status, String? errorMessage}) =>
 Widget _wrap(Widget child) => MaterialApp(home: Scaffold(body: child));
 
 void main() {
+  testWidgets('paused item displays resume and invokes its callback', (
+    tester,
+  ) async {
+    var resumed = false;
+    await tester.pumpWidget(
+      _wrap(
+        DownloadListItem(
+          row: _row(status: DownloadStatus.paused.name),
+          queueItem: null,
+          onCancel: () {},
+          onRetry: () {},
+          onDelete: () async {},
+          onResume: () => resumed = true,
+        ),
+      ),
+    );
+    expect(find.text('已暂停'), findsOneWidget);
+    await tester.tap(find.text('继续'));
+    expect(resumed, isTrue);
+  });
   testWidgets('shows the source label alongside the episode label', (
     tester,
   ) async {
