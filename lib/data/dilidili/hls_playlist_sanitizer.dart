@@ -6,6 +6,42 @@ import 'package:dio/dio.dart';
 class HlsPlaylistSanitizer {
   HlsPlaylistSanitizer(this.dio);
   final Dio dio;
+  static Future<HttpServer>? _server;
+  static final _playlists = <String, String>{};
+  static int _nextId = 0;
+
+  static Future<HttpServer> _startServer() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((request) {
+      final body = _playlists[request.uri.path];
+      if (request.method != 'GET' || body == null) {
+        request.response.statusCode = HttpStatus.notFound;
+      } else {
+        request.response.headers.contentType = ContentType(
+          'application',
+          'vnd.apple.mpegurl',
+          charset: 'utf-8',
+        );
+        request.response.write(body);
+      }
+      request.response.close();
+    });
+    return server;
+  }
+
+  /// Stops the shared server and clears its playlists, primarily for tests.
+  static Future<void> shutdown() async {
+    final running = _server;
+    _server = null;
+    if (running != null) {
+      try {
+        await (await running).close(force: true);
+      } catch (_) {
+        // A failed bind has nothing to close.
+      }
+    }
+    _playlists.clear();
+  }
 
   Future<String> prepare(String url) async {
     final uri = Uri.tryParse(url);
@@ -26,34 +62,22 @@ class HlsPlaylistSanitizer {
         if (!body.trimLeft().startsWith('#EXTM3U')) return url;
         final base = response.realUri.hasScheme ? response.realUri : current;
         final lines = body.split('\n');
-        final master = lines.indexWhere(
-          (line) => line.trim().startsWith('#EXT-X-STREAM-INF:'),
-        );
-        if (master >= 0) {
-          final variant = lines
-              .skip(master + 1)
-              .map((s) => s.trim())
-              .firstWhere(
-                (s) => s.isNotEmpty && !s.startsWith('#'),
-                orElse: () => '',
-              );
-          if (variant.isEmpty) return url;
+        if (lines.any((line) => line.trim().startsWith('#EXT-X-STREAM-INF:'))) {
+          final variant = _selectVariant(lines);
+          if (variant == null) return url;
           current = base.resolve(variant);
           continue;
         }
-        final directory = Directory(
-          '${Directory.systemTemp.path}/animeko_hls_cache',
-        );
-        await directory.create(recursive: true);
-        var hash = 0xcbf29ce484222325;
-        for (final byte in url.codeUnits) {
-          hash = ((hash ^ byte) * 0x100000001b3) & 0x7fffffffffffffff;
+        late final HttpServer server;
+        try {
+          server = await (_server ??= _startServer());
+        } catch (_) {
+          _server = null;
+          rethrow;
         }
-        final file = File(
-          '${directory.path}/dilidili_${hash.toRadixString(16)}.m3u8',
-        );
-        await file.writeAsString(sanitize(body, base), flush: true);
-        return file.uri.toString();
+        final path = '/hls/${_nextId++}.m3u8';
+        _playlists[path] = sanitize(body, base);
+        return 'http://127.0.0.1:${server.port}$path';
       }
     } catch (_) {
       // Playlist fetch and cache failures must not hide a playable original.
@@ -61,20 +85,35 @@ class HlsPlaylistSanitizer {
     return url;
   }
 
+  static String? _selectVariant(List<String> lines) {
+    String? first;
+    String? best;
+    int? bestBandwidth;
+    for (var i = 0; i < lines.length; i++) {
+      final tag = lines[i].trim();
+      if (!tag.startsWith('#EXT-X-STREAM-INF:')) continue;
+      final bandwidth = int.tryParse(
+        RegExp(r'(?:[:,])\s*BANDWIDTH=(\d+)').firstMatch(tag)?.group(1) ?? '',
+      );
+      for (var j = i + 1; j < lines.length; j++) {
+        final line = lines[j].trim();
+        if (line.startsWith('#EXT-X-STREAM-INF:')) break;
+        if (line.isEmpty || line.startsWith('#')) continue;
+        first ??= line;
+        if (bandwidth != null &&
+            (bestBandwidth == null || bandwidth > bestBandwidth)) {
+          best = line;
+          bestBandwidth = bandwidth;
+        }
+        break;
+      }
+    }
+    return best ?? first;
+  }
+
   static String sanitize(String playlist, Uri baseUri) {
     final lines = playlist.replaceAll('\r\n', '\n').split('\n');
     if (lines.any((l) => l.startsWith('#EXT-X-STREAM-INF:'))) {
-      return lines.map((line) => _resolveLine(line, baseUri)).join('\n');
-    }
-    // Implicit AES-128 IVs use media sequence numbers. Removing any segment
-    // changes those numbers, making subsequent encrypted content undecodable.
-    final implicitIv = lines.any(
-      (line) =>
-          line.startsWith('#EXT-X-KEY:') &&
-          line.contains('METHOD=AES-128') &&
-          !RegExp(r'(?:^|,)\s*IV=').hasMatch(line),
-    );
-    if (implicitIv) {
       return lines.map((line) => _resolveLine(line, baseUri)).join('\n');
     }
     final blocks = <List<String>>[[]];
@@ -106,6 +145,19 @@ class HlsPlaylistSanitizer {
     var keptBlocks = 0;
     String? pendingKey;
     String? pendingMap;
+    String? activeKey;
+    var sequence = BigInt.zero;
+    for (final line in lines) {
+      if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+        sequence =
+            BigInt.tryParse(
+              line.substring('#EXT-X-MEDIA-SEQUENCE:'.length).trim(),
+            ) ??
+            BigInt.zero;
+        break;
+      }
+    }
+    var removedSegments = false;
     for (final block in blocks) {
       final segments = block.where(segment).toList();
       final remove =
@@ -118,11 +170,14 @@ class HlsPlaylistSanitizer {
         for (final line in block) {
           if (line.startsWith('#EXT-X-KEY:')) {
             pendingKey = _resolveLine(line, baseUri);
+            activeKey = pendingKey;
           }
           if (line.startsWith('#EXT-X-MAP:')) {
             pendingMap = _resolveLine(line, baseUri);
           }
         }
+        sequence += BigInt.from(segments.length);
+        removedSegments = true;
         // Keep global playlist headers even when the first block is an ad.
         if (keptBlocks == 0) {
           out.addAll(
@@ -143,8 +198,26 @@ class HlsPlaylistSanitizer {
       if (pendingMap != null) out.add(pendingMap);
       pendingKey = null;
       pendingMap = null;
-      out.addAll(block.map((line) => _resolveLine(line, baseUri)));
+      for (final line in block) {
+        final resolved = _resolveLine(line, baseUri);
+        if (line.startsWith('#EXT-X-KEY:')) activeKey = resolved;
+        if (segment(line)) {
+          final key = activeKey;
+          if (removedSegments &&
+              key != null &&
+              key.contains('METHOD=AES-128') &&
+              !RegExp(r'(?:^|,)\s*IV=').hasMatch(key)) {
+            out.add('$key,IV=0x${sequence.toRadixString(16).padLeft(32, '0')}');
+          }
+          sequence += BigInt.one;
+        }
+        out.add(resolved);
+      }
       keptBlocks++;
+    }
+    if (lines.any((line) => line.trim() == '#EXT-X-ENDLIST') &&
+        !out.any((line) => line.trim() == '#EXT-X-ENDLIST')) {
+      out.add('#EXT-X-ENDLIST');
     }
     return out.join('\n');
   }

@@ -1,6 +1,8 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:animeko_flutter/data/dilidili/dilidili_api.dart';
+import 'package:animeko_flutter/data/dilidili/hls_playlist_sanitizer.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -16,6 +18,8 @@ void main() {
     dio = MockDio();
     api = DilidiliApi(dio);
   });
+
+  tearDown(() async => HlsPlaylistSanitizer.shutdown());
 
   Response<String> htmlResponse(String body) {
     return Response(
@@ -181,43 +185,107 @@ void main() {
   group('resolvePlaybackUrl', () {
     const watchUrl = 'https://dilidili.io/watch/one-piece-ep1176/';
 
-    test('fetches a master and caches a sanitized media playlist', () async {
-      const masterUrl = 'https://video.example/master.m3u8';
-      const mediaUrl = 'https://video.example/child/index.m3u8';
-      when(
-        () => dio.get<String>(watchUrl, options: any(named: 'options')),
-      ).thenAnswer(
-        (_) async =>
-            htmlResponse('<button class="play-btn" play_id="1"></button>'),
-      );
-      when(
-        () => dio.get<String>(
-          'https://dilidili.io/_get_play',
-          queryParameters: {'id': '1'},
-          options: any(named: 'options'),
-        ),
-      ).thenAnswer(
-        (_) async => htmlResponse('{"result":{"play_data":"$masterUrl"}}'),
-      );
-      when(
-        () => dio.get<String>(masterUrl, options: any(named: 'options')),
-      ).thenAnswer(
-        (_) async => htmlResponse(
-          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild/index.m3u8\n',
-        ),
-      );
-      when(
-        () => dio.get<String>(mediaUrl, options: any(named: 'options')),
-      ).thenAnswer(
-        (_) async =>
-            htmlResponse('#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n'),
-      );
-      final result = await api.resolvePlaybackUrl(watchUrl);
-      final contents = await File.fromUri(
-        Uri.parse(result.single.url),
-      ).readAsString();
-      expect(contents, contains('https://video.example/child/a.ts'));
-    });
+    test(
+      'fetches the highest bandwidth master variant and serves it over loopback',
+      () async {
+        const masterUrl = 'https://video.example/master.m3u8';
+        const mediaUrl = 'https://video.example/child/index.m3u8';
+        when(
+          () => dio.get<String>(watchUrl, options: any(named: 'options')),
+        ).thenAnswer(
+          (_) async =>
+              htmlResponse('<button class="play-btn" play_id="1"></button>'),
+        );
+        when(
+          () => dio.get<String>(
+            'https://dilidili.io/_get_play',
+            queryParameters: {'id': '1'},
+            options: any(named: 'options'),
+          ),
+        ).thenAnswer(
+          (_) async => htmlResponse('{"result":{"play_data":"$masterUrl"}}'),
+        );
+        when(
+          () => dio.get<String>(masterUrl, options: any(named: 'options')),
+        ).thenAnswer(
+          (_) async => htmlResponse(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nlow/index.m3u8\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=9000\nchild/index.m3u8\n'
+            '#EXT-X-STREAM-INF:BANDWIDTH=3000\nmedium/index.m3u8\n',
+          ),
+        );
+        when(
+          () => dio.get<String>(mediaUrl, options: any(named: 'options')),
+        ).thenAnswer(
+          (_) async =>
+              htmlResponse('#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n'),
+        );
+        final result = await api.resolvePlaybackUrl(watchUrl);
+        final uri = Uri.parse(result.single.url);
+        expect(uri.scheme, 'http');
+        expect(uri.host, '127.0.0.1');
+        expect(uri.path, matches(RegExp(r'^/hls/[^/]+\.m3u8$')));
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        final response = await (await client.getUrl(uri)).close();
+        expect(response.statusCode, 200);
+        expect(
+          response.headers.contentType.toString(),
+          'application/vnd.apple.mpegurl; charset=utf-8',
+        );
+        final contents = await response.transform(utf8.decoder).join();
+        expect(contents, contains('https://video.example/child/a.ts'));
+      },
+    );
+
+    test(
+      'falls back to first variant without bandwidth and shares a loopback server',
+      () async {
+        const masterUrl = 'https://video.example/master.m3u8';
+        const firstUrl = 'https://video.example/first.m3u8';
+        when(
+          () => dio.get<String>(masterUrl, options: any(named: 'options')),
+        ).thenAnswer(
+          (_) async => htmlResponse(
+            '#EXTM3U\n#EXT-X-STREAM-INF:CODECS="avc"\nfirst.m3u8\n'
+            '#EXT-X-STREAM-INF:CODECS="avc"\nsecond.m3u8\n',
+          ),
+        );
+        when(
+          () => dio.get<String>(firstUrl, options: any(named: 'options')),
+        ).thenAnswer(
+          (_) async => htmlResponse('#EXTM3U\n#EXTINF:1,\nseg.ts\n'),
+        );
+        final sanitizer = HlsPlaylistSanitizer(dio);
+        final urls = await Future.wait([
+          sanitizer.prepare(masterUrl),
+          sanitizer.prepare(masterUrl),
+        ]);
+        final first = Uri.parse(urls.first);
+        final second = Uri.parse(urls.last);
+        expect(first.port, second.port);
+        expect(first.path, isNot(second.path));
+        final client = HttpClient();
+        addTearDown(() => client.close(force: true));
+        for (final uri in [first, second]) {
+          final response = await (await client.getUrl(uri)).close();
+          expect(
+            await response.transform(utf8.decoder).join(),
+            contains('https://video.example/seg.ts'),
+          );
+        }
+        final missing = await (await client.getUrl(
+          first.replace(path: '/hls/missing.m3u8'),
+        )).close();
+        expect(missing.statusCode, 404);
+        await missing.drain();
+        await HlsPlaylistSanitizer.shutdown();
+        final restarted = Uri.parse(await sanitizer.prepare(masterUrl));
+        final response = await (await client.getUrl(restarted)).close();
+        expect(response.statusCode, 200);
+        await response.drain();
+      },
+    );
 
     // Real watch-page markup (captured live, 2026-09-05): multiple
     // named "lines" per episode, each its own button.play-btn[play_id].
