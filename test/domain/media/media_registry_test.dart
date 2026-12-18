@@ -409,9 +409,7 @@ void main() {
     });
   });
 
-  test('mediaSourcesProvider returns the registered sources '
-      '(yinghua and dilidili are intentionally disabled -- see '
-      'mediaSources doc comment)', () {
+  test('mediaSourcesProvider returns the default enabled sources', () {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     final container = ProviderContainer(
@@ -424,6 +422,7 @@ void main() {
       'xifan',
       'agedm',
       'omofun',
+      'dilidili',
       'mikan',
     ]);
   });

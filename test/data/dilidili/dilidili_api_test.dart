@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:animeko_flutter/data/dilidili/dilidili_api.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -178,6 +180,44 @@ void main() {
 
   group('resolvePlaybackUrl', () {
     const watchUrl = 'https://dilidili.io/watch/one-piece-ep1176/';
+
+    test('fetches a master and caches a sanitized media playlist', () async {
+      const masterUrl = 'https://video.example/master.m3u8';
+      const mediaUrl = 'https://video.example/child/index.m3u8';
+      when(
+        () => dio.get<String>(watchUrl, options: any(named: 'options')),
+      ).thenAnswer(
+        (_) async =>
+            htmlResponse('<button class="play-btn" play_id="1"></button>'),
+      );
+      when(
+        () => dio.get<String>(
+          'https://dilidili.io/_get_play',
+          queryParameters: {'id': '1'},
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer(
+        (_) async => htmlResponse('{"result":{"play_data":"$masterUrl"}}'),
+      );
+      when(
+        () => dio.get<String>(masterUrl, options: any(named: 'options')),
+      ).thenAnswer(
+        (_) async => htmlResponse(
+          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\nchild/index.m3u8\n',
+        ),
+      );
+      when(
+        () => dio.get<String>(mediaUrl, options: any(named: 'options')),
+      ).thenAnswer(
+        (_) async =>
+            htmlResponse('#EXTM3U\n#EXTINF:4,\na.ts\n#EXT-X-ENDLIST\n'),
+      );
+      final result = await api.resolvePlaybackUrl(watchUrl);
+      final contents = await File.fromUri(
+        Uri.parse(result.single.url),
+      ).readAsString();
+      expect(contents, contains('https://video.example/child/a.ts'));
+    });
 
     // Real watch-page markup (captured live, 2026-09-05): multiple
     // named "lines" per episode, each its own button.play-btn[play_id].

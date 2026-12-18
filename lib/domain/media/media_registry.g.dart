@@ -8,60 +8,56 @@ part of 'media_registry.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// Every registered [MediaSource], queried concurrently by
-/// `SubjectEpisodesController`. Add a new source here (and nowhere else)
-/// to make it participate in the merged search/episode-list flow.
-///
-/// [YinghuaMediaSource] is intentionally *not* registered here: its CDN
-/// lines have repeatedly been observed dead/blocked in the wild (e.g. a
-/// `vip.ffzy-plays.com` line returning HTTP 403 on every request), so the
-/// source is disabled at the app level rather than removed outright --
-/// [YinghuaMediaSource]/[YinghuaApi] remain intact and can be re-added to
-/// this list if the situation improves.
-///
-/// [DilidiliMediaSource] is also intentionally *not* registered here:
-/// users have reported playback repeatedly stalling at ~2 seconds (the
-/// player's reported total duration was only ~2s, not the real episode
-/// length), on at least one real title/CDN line combination. The exact
-/// resolved URL was independently verified (via direct HTTP replication
-/// of the app's own request chain) to be fully reachable and structurally
-/// valid end-to-end -- an AES-128-encrypted HLS playlist with a relative
-/// key URI, all segments and the key itself fetched successfully -- so
-/// the root cause was not conclusively identified (a proxy interaction
-/// with the encrypted/relative-key-URI playlist chain is suspected but
-/// unconfirmed). Disabled as a stopgap per explicit user request rather
-/// than left broken for users. [DilidiliMediaSource]/[DilidiliApi] remain
-/// intact and can be re-added to this list if the issue is resolved.
-///
+
+@ProviderFor(allMediaSources)
+final allMediaSourcesProvider = AllMediaSourcesProvider._();
+
+final class AllMediaSourcesProvider
+    extends
+        $FunctionalProvider<
+          List<MediaSource>,
+          List<MediaSource>,
+          List<MediaSource>
+        >
+    with $Provider<List<MediaSource>> {
+  AllMediaSourcesProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'allMediaSourcesProvider',
+        isAutoDispose: true,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$allMediaSourcesHash();
+
+  @$internal
+  @override
+  $ProviderElement<List<MediaSource>> $createElement(
+    $ProviderPointer pointer,
+  ) => $ProviderElement(pointer);
+
+  @override
+  List<MediaSource> create(Ref ref) {
+    return allMediaSources(ref);
+  }
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(List<MediaSource> value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<List<MediaSource>>(value),
+    );
+  }
+}
+
+String _$allMediaSourcesHash() => r'f38a6b7b64533b2f0e0c2a83fbe5b526b456debc';
 
 @ProviderFor(mediaSources)
 final mediaSourcesProvider = MediaSourcesProvider._();
-
-/// Every registered [MediaSource], queried concurrently by
-/// `SubjectEpisodesController`. Add a new source here (and nowhere else)
-/// to make it participate in the merged search/episode-list flow.
-///
-/// [YinghuaMediaSource] is intentionally *not* registered here: its CDN
-/// lines have repeatedly been observed dead/blocked in the wild (e.g. a
-/// `vip.ffzy-plays.com` line returning HTTP 403 on every request), so the
-/// source is disabled at the app level rather than removed outright --
-/// [YinghuaMediaSource]/[YinghuaApi] remain intact and can be re-added to
-/// this list if the situation improves.
-///
-/// [DilidiliMediaSource] is also intentionally *not* registered here:
-/// users have reported playback repeatedly stalling at ~2 seconds (the
-/// player's reported total duration was only ~2s, not the real episode
-/// length), on at least one real title/CDN line combination. The exact
-/// resolved URL was independently verified (via direct HTTP replication
-/// of the app's own request chain) to be fully reachable and structurally
-/// valid end-to-end -- an AES-128-encrypted HLS playlist with a relative
-/// key URI, all segments and the key itself fetched successfully -- so
-/// the root cause was not conclusively identified (a proxy interaction
-/// with the encrypted/relative-key-URI playlist chain is suspected but
-/// unconfirmed). Disabled as a stopgap per explicit user request rather
-/// than left broken for users. [DilidiliMediaSource]/[DilidiliApi] remain
-/// intact and can be re-added to this list if the issue is resolved.
-///
 
 final class MediaSourcesProvider
     extends
@@ -71,31 +67,6 @@ final class MediaSourcesProvider
           List<MediaSource>
         >
     with $Provider<List<MediaSource>> {
-  /// Every registered [MediaSource], queried concurrently by
-  /// `SubjectEpisodesController`. Add a new source here (and nowhere else)
-  /// to make it participate in the merged search/episode-list flow.
-  ///
-  /// [YinghuaMediaSource] is intentionally *not* registered here: its CDN
-  /// lines have repeatedly been observed dead/blocked in the wild (e.g. a
-  /// `vip.ffzy-plays.com` line returning HTTP 403 on every request), so the
-  /// source is disabled at the app level rather than removed outright --
-  /// [YinghuaMediaSource]/[YinghuaApi] remain intact and can be re-added to
-  /// this list if the situation improves.
-  ///
-  /// [DilidiliMediaSource] is also intentionally *not* registered here:
-  /// users have reported playback repeatedly stalling at ~2 seconds (the
-  /// player's reported total duration was only ~2s, not the real episode
-  /// length), on at least one real title/CDN line combination. The exact
-  /// resolved URL was independently verified (via direct HTTP replication
-  /// of the app's own request chain) to be fully reachable and structurally
-  /// valid end-to-end -- an AES-128-encrypted HLS playlist with a relative
-  /// key URI, all segments and the key itself fetched successfully -- so
-  /// the root cause was not conclusively identified (a proxy interaction
-  /// with the encrypted/relative-key-URI playlist chain is suspected but
-  /// unconfirmed). Disabled as a stopgap per explicit user request rather
-  /// than left broken for users. [DilidiliMediaSource]/[DilidiliApi] remain
-  /// intact and can be re-added to this list if the issue is resolved.
-  ///
   MediaSourcesProvider._()
     : super(
         from: null,
@@ -130,4 +101,4 @@ final class MediaSourcesProvider
   }
 }
 
-String _$mediaSourcesHash() => r'5e649cbd4d61ec0bd282eb6df2241815beee2f1d';
+String _$mediaSourcesHash() => r'dd790e4b2ac7e41de43b47d1d03e9f98ccedd877';
