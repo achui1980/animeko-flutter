@@ -7,11 +7,14 @@ import 'dart:ui';
 import 'package:animeko_flutter/data/download/downloaded_episode_repository.dart';
 import 'package:animeko_flutter/data/play/airplay_cast_channel.dart';
 import 'package:animeko_flutter/data/play/cast_event.dart';
+import 'package:animeko_flutter/data/play/lan_cast_proxy_server.dart';
 import 'package:animeko_flutter/data/play/last_played_episode_storage.dart';
 import 'package:animeko_flutter/data/play/watch_history_storage.dart';
 import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/data/subject/subject_episode_models.dart';
+import 'package:animeko_flutter/data/torrent/rqbit_engine.dart';
+import 'package:animeko_flutter/data/torrent/torrent_playback_source.dart';
 import 'package:animeko_flutter/data/xifan/xifan_models.dart';
 import 'package:animeko_flutter/domain/download/download_queue_controller.dart';
 import 'package:animeko_flutter/domain/download/local_file_playback_source.dart';
@@ -125,6 +128,94 @@ class _StubQueueController extends DownloadQueueController {
     required String subjectName,
     required MergedEpisode episode,
   }) {}
+}
+
+class _PausedQueueController extends DownloadQueueController {
+  _PausedQueueController(this.initialItems, this.resumedKeys);
+
+  final Map<String, DownloadQueueItem> initialItems;
+  final List<String> resumedKeys;
+
+  @override
+  Future<Map<String, DownloadQueueItem>> build() async => initialItems;
+
+  @override
+  Future<void> resume(String key) async {
+    resumedKeys.add(key);
+  }
+}
+
+class _FakeLanCastProxyServer implements LanCastProxyServer {
+  _FakeLanCastProxyServer({this.baseUrl = 'http://192.168.1.50:54321'});
+
+  final String? baseUrl;
+  final List<MediaPlaybackSource> registeredSources = <MediaPlaybackSource>[];
+
+  @override
+  Future<String?> registerSource(MediaPlaybackSource source) async {
+    registeredSources.add(source);
+    final base = baseUrl;
+    if (base == null) return null;
+    return '$base/cast/token-${registeredSources.length}/stream';
+  }
+
+  @override
+  Future<void> stop() async {}
+}
+
+class _FakeRqbitEngine extends RqbitEngine {
+  _FakeRqbitEngine(this.statsByTorrentId);
+
+  final Map<int, TorrentLiveStats> statsByTorrentId;
+
+  @override
+  Future<TorrentLiveStats?> getTorrentStats(int torrentId) async =>
+      statsByTorrentId[torrentId];
+}
+
+class _FakeTorrentPlaybackSource extends MediaPlaybackSource
+    implements TorrentPlaybackSource {
+  _FakeTorrentPlaybackSource({required this.streamUrl, required int torrentId})
+    : _id = torrentId;
+
+  final String streamUrl;
+  final int _id;
+  bool _prepared = false;
+
+  @override
+  int? get torrentId => _prepared ? _id : null;
+
+  @override
+  int? get fileIndex => 0;
+
+  @override
+  int? get episodeNumber => 1;
+
+  @override
+  RqbitEngine get engine => throw UnimplementedError();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+
+  @override
+  String get url {
+    if (!_prepared) {
+      throw StateError('url read before prepare()');
+    }
+    return streamUrl;
+  }
+
+  @override
+  Map<String, String> get headers => const {};
+
+  @override
+  Future<String> prepare() async {
+    _prepared = true;
+    return streamUrl;
+  }
+
+  @override
+  Future<void> dispose() async {}
 }
 
 class _RecordingProgressController extends SubjectEpisodeProgressController {
@@ -273,6 +364,9 @@ void main() {
     List<MediaPlaybackSource>? overrideCandidatesForInitial,
     Future<Directory?> Function()? downloadsDirectoryProvider,
     SubtitleFilePicker? subtitleFilePicker,
+    LanCastProxyServer? lanProxyServer,
+    RqbitEngine? rqbitEngine,
+    DownloadQueueController Function()? queueControllerFactory,
   }) {
     return ProviderScope(
       overrides: [
@@ -283,6 +377,11 @@ void main() {
           ),
         ),
         airPlayCastChannelProvider.overrideWithValue(castChannel),
+        lanCastProxyServerProvider.overrideWithValue(
+          lanProxyServer ?? _FakeLanCastProxyServer(),
+        ),
+        if (rqbitEngine != null)
+          rqbitEngineProvider.overrideWithValue(rqbitEngine),
         mediaSourcesProvider.overrideWithValue(const [
           _TestMediaSource('xifan', '稀饭动漫'),
         ]),
@@ -296,7 +395,9 @@ void main() {
         subjectEpisodeProgressControllerProvider(
           subjectId,
         ).overrideWith(() => _RecordingProgressController(autoMarkedIds)),
-        downloadQueueControllerProvider.overrideWith(_StubQueueController.new),
+        downloadQueueControllerProvider.overrideWith(
+          queueControllerFactory ?? _StubQueueController.new,
+        ),
         for (final ep in allMerged) ...[
           episodePlayControllerProvider(
             episode: ep,
@@ -897,6 +998,171 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'wraps offline-only LocalFilePlaybackSource via LanCastProxyServer for AirPlay and degrades cleanly when LAN IP unavailable',
+    (tester) async {
+      final lanProxy = _FakeLanCastProxyServer();
+      await tester.pumpWidget(
+        buildHarness(
+          initialEpisode: ep1,
+          overrideCandidatesForInitial: const [
+            LocalFilePlaybackSource('/tmp/offline_ep1.mp4'),
+          ],
+          lanProxyServer: lanProxy,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(lanProxy.registeredSources, hasLength(1));
+      expect(castChannel.preparedUrls, [
+        'http://192.168.1.50:54321/cast/token-1/stream',
+      ]);
+
+      castChannel.controller.add(
+        const CastEvent(type: CastEventType.activated, deviceName: '书房电视'),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(castChannel.startedUrls, [
+        'http://192.168.1.50:54321/cast/token-1/stream',
+      ]);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+
+      // When LAN IP is unavailable (baseUrl: null), degrades cleanly to unsupported-cast capsule!
+      debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+      final offlineLanProxy = _FakeLanCastProxyServer(baseUrl: null);
+      await tester.pumpWidget(
+        buildHarness(
+          initialEpisode: ep1,
+          overrideCandidatesForInitial: const [
+            LocalFilePlaybackSource('/tmp/offline_ep1.mp4'),
+          ],
+          lanProxyServer: offlineLanProxy,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(const Key('unsupported-cast-button')), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      debugDefaultTargetPlatformOverride = null;
+    },
+  );
+
+  testWidgets(
+    'displays live BT speed/peers/progress telemetry while buffering and exempts active BT swarm from 30s buffer fallback',
+    (tester) async {
+      final btSource = _FakeTorrentPlaybackSource(
+        streamUrl: 'http://127.0.0.1:3030/torrents/7/stream/0',
+        torrentId: 7,
+      );
+      const fallbackHttp = XifanPlaybackSource(
+        url: 'https://cdn.example.com/fallback.m3u8',
+      );
+      final fakeEngine = _FakeRqbitEngine({
+        7: const TorrentLiveStats(
+          state: 'live',
+          progressFraction: 0.145,
+          downloadSpeedBytesPerSec: 2621440,
+          speedHumanReadable: '2.5 MiB/s',
+          livePeers: 8,
+          connectingPeers: 2,
+          finished: false,
+        ),
+      });
+
+      await tester.pumpWidget(
+        buildHarness(
+          initialEpisode: ep1,
+          overrideCandidatesForInitial: [btSource, fallbackHttp],
+          rqbitEngine: fakeEngine,
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      fakePlatform.emitBuffering(true);
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+
+      expect(find.byKey(const Key('bt-buffering-telemetry')), findsOneWidget);
+      expect(find.textContaining('2.5 MiB/s'), findsOneWidget);
+      expect(find.textContaining('节点 8'), findsOneWidget);
+      expect(find.textContaining('14.5%'), findsOneWidget);
+
+      // Even after 35s of buffering, active BT download must NOT fall back to candidate 2!
+      await tester.pump(const Duration(seconds: 35));
+      expect(
+        (fakePlatform.lastOpened! as Media).uri,
+        'http://127.0.0.1:3030/torrents/7/stream/0',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'tapping download action when paused resumes the download via DownloadQueueController',
+    (tester) async {
+      final resumedKeys = <String>[];
+      final key = '$subjectId::${ep1.sourceId}::${ep1.title}';
+      await tester.pumpWidget(
+        buildHarness(
+          initialEpisode: ep1,
+          queueControllerFactory: () => _PausedQueueController({
+            key: const DownloadQueueItem(
+              status: DownloadQueueStatus.paused,
+              received: 42,
+              total: 100,
+            ),
+          }, resumedKeys),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const Key('more-action-download')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(resumedKeys, [key]);
+      expect(find.text('已恢复离线缓存'), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'PopScope intercepts back gesture to exit fullscreen first instead of popping PlayerScreen',
+    (tester) async {
+      await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      await tester.tap(find.byKey(const Key('fullscreen-button')));
+      await tester.pump();
+      expect(fullscreenTransitions, [true]);
+
+      final didPop = await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(didPop, isTrue);
+      expect(fullscreenTransitions, [true, false]);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     },
   );
 }

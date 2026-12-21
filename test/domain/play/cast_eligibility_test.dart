@@ -70,6 +70,23 @@ void main() {
       );
     });
 
+    test('loopback sanitized dilidili playlist routes via LAN proxy', () {
+      const loopbackDilidili = DilidiliPlaybackSource(
+        url: 'http://127.0.0.1:54321/hls/abc.m3u8',
+      );
+      expect(isDirectCastable(loopbackDilidili), isFalse);
+      expect(isLanProxyCastable(loopbackDilidili), isTrue);
+      expect(isCastable(loopbackDilidili, isMacOS: () => true), isTrue);
+      expect(
+        isCastable(
+          loopbackDilidili,
+          isMacOS: () => true,
+          lanProxyAvailable: false,
+        ),
+        isFalse,
+      );
+    });
+
     test('anime1 requires an available LAN proxy', () {
       expect(
         isCastable(

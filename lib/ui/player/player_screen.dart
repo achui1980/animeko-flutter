@@ -6,7 +6,15 @@ import 'dart:io';
 import 'package:flutter/gestures.dart' show PointerHoverEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
-    show KeyDownEvent, KeyEvent, KeyRepeatEvent, KeyUpEvent, LogicalKeyboardKey;
+    show
+        DeviceOrientation,
+        KeyDownEvent,
+        KeyEvent,
+        KeyRepeatEvent,
+        KeyUpEvent,
+        LogicalKeyboardKey,
+        SystemChrome,
+        SystemUiMode;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:media_kit/media_kit.dart';
@@ -19,12 +27,15 @@ import 'package:screen_brightness/screen_brightness.dart';
 import '../../app/theme/app_theme.dart';
 import '../../data/download/downloaded_episode_repository.dart';
 import '../../data/play/airplay_cast_channel.dart';
+import '../../data/play/lan_cast_proxy_server.dart';
 import '../../data/play/last_played_episode_storage.dart';
 import '../../data/play/playback_position_storage.dart';
 import '../../data/play/watch_history_storage.dart';
 import '../../data/rss/rss_media_source.dart';
 import '../../data/settings/playback_preferences_storage.dart';
 import '../../data/subject/subject_episode_models.dart';
+import '../../data/torrent/rqbit_engine.dart';
+import '../../data/torrent/torrent_playback_source.dart';
 import '../../domain/download/download_queue_controller.dart';
 import '../../domain/download/download_source_resolver.dart';
 import '../../domain/download/local_file_playback_source.dart';
@@ -183,6 +194,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final Set<String> _autoMarkedEpisodeKeys = <String>{};
   bool _isDisposing = false;
 
+  // --- LAN Cast Proxy & BT Live Telemetry ---
+  final Map<MediaPlaybackSource, String> _cachedProxyUrls =
+      <MediaPlaybackSource, String>{};
+  final Map<MediaPlaybackSource, Future<String?>> _pendingProxyRegistrations =
+      <MediaPlaybackSource, Future<String?>>{};
+  bool _lanProxyUnavailable = false;
+  Timer? _btStatsTimer;
+  TorrentLiveStats? _btStats;
+
   /// Cached dependencies captured in `initState` so `dispose()` never calls
   /// `ref.read` after unmount begins.
   late final Future<PlaybackPositionStorage> _storageFuture;
@@ -190,6 +210,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   late final Future<WatchHistoryStorage> _watchHistoryStorageFuture;
   late final Future<LastPlayedEpisodeStorage> _lastPlayedStorageFuture;
   late final AirPlayCastChannel _castChannel;
+  late final LanCastProxyServer _lanCastProxyServer;
   late final WakelockService _wakelockService;
 
   String get _positionKey =>
@@ -208,6 +229,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       lastPlayedEpisodeStorageProvider.future,
     );
     _castChannel = ref.read(airPlayCastChannelProvider);
+    _lanCastProxyServer = ref.read(lanCastProxyServerProvider);
     _wakelockService = ref.read(wakelockServiceProvider);
     _isCasting = ref.read(castControllerProvider).status == CastStatus.casting;
 
@@ -777,6 +799,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return;
     }
     unawaited(_savePosition());
+    _btStatsTimer?.cancel();
+    _btStatsTimer = null;
+    _btStats = null;
+    _cachedProxyUrls.clear();
+    _pendingProxyRegistrations.clear();
+    _lanProxyUnavailable = false;
     _candidates = null;
     _lastPreparedCastUrl = null;
     if (!_isCasting && Platform.isMacOS) {
@@ -890,12 +918,32 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final next = !_isFullscreen;
     setState(() => _isFullscreen = next);
     try {
+      if (!isDesktopPlatform()) {
+        if (next) {
+          unawaited(
+            SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky),
+          );
+          unawaited(
+            SystemChrome.setPreferredOrientations(const [
+              DeviceOrientation.landscapeLeft,
+              DeviceOrientation.landscapeRight,
+            ]),
+          );
+        } else {
+          unawaited(
+            SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge),
+          );
+          unawaited(SystemChrome.setPreferredOrientations(const []));
+        }
+      }
       if (widget.debugFullscreenCallback != null) {
         await widget.debugFullscreenCallback!(next);
-      } else if (next) {
-        await defaultEnterNativeFullscreen();
-      } else {
-        await defaultExitNativeFullscreen();
+      } else if (isDesktopPlatform()) {
+        if (next) {
+          await defaultEnterNativeFullscreen();
+        } else {
+          await defaultExitNativeFullscreen();
+        }
       }
     } on Object {
       // Ignore native window errors in headless test environments.
@@ -1037,6 +1085,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _savePositionTimer?.cancel();
     _hideControlsTimer?.cancel();
     _bufferTimeoutTimer?.cancel();
+    _btStatsTimer?.cancel();
     _rightArrowHoldTimer?.cancel();
     unawaited(_savePosition());
     _hudHideTimer?.cancel();
@@ -1049,11 +1098,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           (_) {},
         ),
       );
+      if (_isFullscreen) {
+        unawaited(
+          SystemChrome.setEnabledSystemUIMode(
+            SystemUiMode.edgeToEdge,
+          ).catchError((_) {}),
+        );
+        unawaited(
+          SystemChrome.setPreferredOrientations(const []).catchError((_) {}),
+        );
+      }
     }
     if (_isFullscreen) {
       if (widget.debugFullscreenCallback != null) {
         unawaited(widget.debugFullscreenCallback!(false));
-      } else {
+      } else if (isDesktopPlatform()) {
         unawaited(defaultExitNativeFullscreen().catchError((_) {}));
       }
     }
@@ -1074,6 +1133,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _retry() {
     setState(() => _playbackError = null);
+    _btStatsTimer?.cancel();
+    _btStatsTimer = null;
+    _btStats = null;
+    _cachedProxyUrls.clear();
+    _pendingProxyRegistrations.clear();
+    _lanProxyUnavailable = false;
     final previousCandidates = _candidates;
     if (previousCandidates != null) {
       unawaited(previousCandidates[_candidateIndex].dispose());
@@ -1087,6 +1152,106 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         subjectId: widget.subjectId,
       ),
     );
+  }
+
+  bool _isActiveBtSwarm(TorrentLiveStats stats) {
+    return !stats.finished &&
+        (stats.downloadSpeedBytesPerSec > 0 ||
+            stats.livePeers > 0 ||
+            stats.connectingPeers > 0);
+  }
+
+  void _startBtStatsPolling(MediaPlaybackSource source) {
+    _btStatsTimer?.cancel();
+    _btStatsTimer = null;
+    if (source is! TorrentPlaybackSource) {
+      if (_btStats != null && mounted) {
+        setState(() => _btStats = null);
+      } else {
+        _btStats = null;
+      }
+      return;
+    }
+    final torrentId = source.torrentId;
+    if (torrentId == null) return;
+
+    Future<void> pollOnce() async {
+      if (_isDisposing || !mounted) return;
+      try {
+        final stats = await ref
+            .read(rqbitEngineProvider)
+            .getTorrentStats(torrentId);
+        if (_isDisposing || !mounted) return;
+        if (stats != null) {
+          setState(() => _btStats = stats);
+          if (_isBuffering && _isActiveBtSwarm(stats)) {
+            _bufferTimeoutTimer?.cancel();
+            _bufferTimeoutTimer = Timer(
+              const Duration(seconds: 30),
+              _handleBufferTimeout,
+            );
+          }
+        }
+      } on Object {
+        // Ignore transient rqbit stats failures.
+      }
+    }
+
+    unawaited(pollOnce());
+    _btStatsTimer = Timer.periodic(
+      const Duration(seconds: 1),
+      (_) => unawaited(pollOnce()),
+    );
+  }
+
+  Future<({String url, Map<String, String> headers})?> _resolveCastTarget(
+    MediaPlaybackSource source, {
+    required bool allowPrepareTorrent,
+  }) async {
+    if (isDirectCastable(source)) {
+      final playableUrl = await source.prepare();
+      return (url: playableUrl, headers: source.headers);
+    }
+    if (isLanProxyCastable(source)) {
+      final cached = _cachedProxyUrls[source];
+      if (cached != null) {
+        return (url: cached, headers: const <String, String>{});
+      }
+      if (source is TorrentPlaybackSource && source.torrentId == null) {
+        if (!allowPrepareTorrent) return null;
+        await source.prepare();
+      } else {
+        await source.prepare();
+      }
+      final cachedAfterPrepare = _cachedProxyUrls[source];
+      if (cachedAfterPrepare != null) {
+        return (url: cachedAfterPrepare, headers: const <String, String>{});
+      }
+      final pending = _pendingProxyRegistrations[source] ??= _lanCastProxyServer
+          .registerSource(source);
+      String? proxyUrl;
+      try {
+        proxyUrl = await pending;
+      } finally {
+        _pendingProxyRegistrations.remove(source);
+      }
+      if (proxyUrl == null) {
+        if (mounted && !_lanProxyUnavailable) {
+          setState(() => _lanProxyUnavailable = true);
+        }
+        return null;
+      }
+      if (_lanProxyUnavailable && mounted) {
+        setState(() => _lanProxyUnavailable = false);
+      } else {
+        _lanProxyUnavailable = false;
+      }
+      _cachedProxyUrls[source] = proxyUrl;
+      return (url: proxyUrl, headers: const <String, String>{});
+    }
+    if (!allowPrepareTorrent) return null;
+    final playableUrl = await source.prepare();
+    return (url: playableUrl, headers: source.headers);
   }
 
   Future<void> _handleResolvedCandidates(
@@ -1104,7 +1269,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (mounted &&
           ref.read(castControllerProvider).status == CastStatus.casting) {
         final target =
-            selectCastableSource(candidates, preferredIndex: _candidateIndex) ??
+            selectCastableSource(
+              candidates,
+              preferredIndex: _candidateIndex,
+              lanProxyAvailable: !_lanProxyUnavailable,
+            ) ??
             candidates[_candidateIndex];
         setState(() {
           _isCasting = true;
@@ -1129,7 +1298,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final candidates = _candidates;
     final castable = candidates == null
         ? null
-        : selectCastableSource(candidates, preferredIndex: _candidateIndex);
+        : selectCastableSource(
+            candidates,
+            preferredIndex: _candidateIndex,
+            lanProxyAvailable: !_lanProxyUnavailable,
+          );
     if (castable == null) {
       if (_lastPreparedCastUrl != null) {
         _lastPreparedCastUrl = null;
@@ -1142,13 +1315,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       return;
     }
     try {
-      final playableUrl = await castable.prepare();
+      final resolved = await _resolveCastTarget(
+        castable,
+        allowPrepareTorrent: false,
+      );
+      if (resolved == null) {
+        if (_lastPreparedCastUrl != null) {
+          _lastPreparedCastUrl = null;
+          await _castChannel.clearPreparedCast();
+        }
+        return;
+      }
       if (_isDisposing || !mounted || _isCasting) return;
-      if (_lastPreparedCastUrl == playableUrl) return;
-      _lastPreparedCastUrl = playableUrl;
+      if (_lastPreparedCastUrl == resolved.url) return;
+      _lastPreparedCastUrl = resolved.url;
       await _castChannel.prepareCast(
-        url: playableUrl,
-        headers: castable.headers,
+        url: resolved.url,
+        headers: resolved.headers,
       );
     } on Object {
       // Never fail local playback if AirPlay pre-staging fails.
@@ -1158,6 +1341,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Future<void> _openCandidate(MediaPlaybackSource source) async {
     if (mounted) setState(() => _isBuffering = true);
     final playableUrl = await source.prepare();
+    _startBtStatsPolling(source);
+    unawaited(_syncPreparedCastCandidate());
     await _configureProxy(source, playableUrl);
     await _configureDemuxerOptions(source);
     await _player.open(Media(playableUrl, httpHeaders: source.headers));
@@ -1182,10 +1367,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     AirPlayCastChannel channel,
   ) async {
     try {
-      final playableUrl = await source.prepare();
+      final resolved = await _resolveCastTarget(
+        source,
+        allowPrepareTorrent: true,
+      );
+      if (resolved == null) {
+        throw StateError('无法建立局域网投屏代理，请检查设备是否连接至同一局域网');
+      }
       await channel.startCast(
-        url: playableUrl,
-        headers: source.headers,
+        url: resolved.url,
+        headers: resolved.headers,
         positionMs: _player.state.position.inMilliseconds,
       );
     } catch (e) {
@@ -1208,6 +1399,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     try {
       final capturedPosition = _player.state.position;
       final previous = candidates[_candidateIndex];
+      _btStatsTimer?.cancel();
+      _btStatsTimer = null;
+      _btStats = null;
       unawaited(previous.dispose());
       _candidateIndex = newIndex;
       unawaited(_syncPreparedCastCandidate());
@@ -1262,8 +1456,23 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (!mounted) return;
     final candidates = _candidates;
     if (candidates == null) return;
+    final currentCandidate = _candidateIndex < candidates.length
+        ? candidates[_candidateIndex]
+        : null;
+    if (currentCandidate is TorrentPlaybackSource &&
+        _btStats != null &&
+        _isActiveBtSwarm(_btStats!)) {
+      _bufferTimeoutTimer = Timer(
+        const Duration(seconds: 30),
+        _handleBufferTimeout,
+      );
+      return;
+    }
     if (_candidateIndex + 1 < candidates.length) {
       final previousCandidate = candidates[_candidateIndex];
+      _btStatsTimer?.cancel();
+      _btStatsTimer = null;
+      _btStats = null;
       _candidateIndex++;
       unawaited(previousCandidate.dispose());
       unawaited(_syncPreparedCastCandidate());
@@ -1372,7 +1581,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         final candidates = _candidates;
         if (candidates == null || candidates.isEmpty) return;
         final target =
-            selectCastableSource(candidates, preferredIndex: _candidateIndex) ??
+            selectCastableSource(
+              candidates,
+              preferredIndex: _candidateIndex,
+              lanProxyAvailable: !_lanProxyUnavailable,
+            ) ??
             candidates[_candidateIndex];
         unawaited(_startCasting(target, channel));
       } else if (next.status == CastStatus.casting) {
@@ -1417,7 +1630,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _isCasting = castState.status == CastStatus.casting;
     final castableCandidate = _candidates == null
         ? null
-        : selectCastableSource(_candidates!, preferredIndex: _candidateIndex);
+        : selectCastableSource(
+            _candidates!,
+            preferredIndex: _candidateIndex,
+            lanProxyAvailable: !_lanProxyUnavailable,
+          );
     final overlaySuppressed = _drawerOpen || _modalSheetOpen;
     final topBarVisible =
         _controlsVisible ||
@@ -1479,332 +1696,421 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           : downloadQueue[preferredEpisodeKey]?.status,
       isDownloaded.value ?? false,
     );
-    final activeDownloadCount = downloadQueue.keys
-        .where((key) => key.startsWith('${widget.subjectId}::'))
+    final activeDownloadCount = downloadQueue.entries
+        .where(
+          (entry) =>
+              entry.key.startsWith('${widget.subjectId}::') &&
+              (entry.value.status == DownloadQueueStatus.queued ||
+                  entry.value.status == DownloadQueueStatus.downloading),
+        )
         .length;
 
     return Theme(
       data: AppTheme.dark(),
-      child: Scaffold(
-        backgroundColor: Colors.black,
-        body: SafeArea(
-          child: MouseRegion(
-            key: const Key('player-mouse-region'),
-            cursor: (_controlsVisible || _drawerOpen)
-                ? SystemMouseCursors.basic
-                : SystemMouseCursors.none,
-            onHover: _handleMouseHover,
-            child: Focus(
-              autofocus: true,
-              onKeyEvent: _handleKeyEvent,
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: _toggleControls,
-                      onDoubleTapDown: _handleDoubleTapDown,
-                      onDoubleTap: _handleDoubleTap,
-                      onVerticalDragStart: _handleVerticalDragStart,
-                      onVerticalDragUpdate: _handleVerticalDragUpdate,
-                      onHorizontalDragStart: _handleHorizontalDragStart,
-                      onHorizontalDragUpdate: _handleHorizontalDragUpdate,
-                      onHorizontalDragEnd: _handleHorizontalDragEnd,
-                      onHorizontalDragCancel: _handleHorizontalDragCancel,
-                      onLongPressStart: (_) => _startTemporaryFastForward(),
-                      onLongPressEnd: (_) => _stopTemporaryFastForward(),
-                      onLongPressCancel: _stopTemporaryFastForward,
-                      child: playback.when(
-                        loading: () =>
-                            const Center(child: CircularProgressIndicator()),
-                        error: (error, stack) => ErrorRetryView(
-                          message: '播放失败：$error',
-                          onRetry: _retry,
-                        ),
-                        data: (_) => _playbackError != null
-                            ? ErrorRetryView(
-                                message: '播放失败：$_playbackError',
-                                onRetry: _retry,
-                              )
-                            : castState.status == CastStatus.casting
-                            ? CastPlaceholder(
-                                deviceName:
-                                    castState.deviceName ?? 'AirPlay 设备',
-                                isPlaying: _castIsPlaying,
-                                position: castState.positionMs > 0
-                                    ? Duration(
-                                        milliseconds: castState.positionMs,
+      child: PopScope(
+        canPop: !_isFullscreen && !_drawerOpen,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          if (_drawerOpen) {
+            setState(() => _drawerOpen = false);
+            return;
+          }
+          if (_isFullscreen) {
+            unawaited(_toggleFullscreen());
+          }
+        },
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          body: SafeArea(
+            child: MouseRegion(
+              key: const Key('player-mouse-region'),
+              cursor: (_controlsVisible || _drawerOpen)
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.none,
+              onHover: _handleMouseHover,
+              child: Focus(
+                autofocus: true,
+                onKeyEvent: _handleKeyEvent,
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: _toggleControls,
+                        onDoubleTapDown: _handleDoubleTapDown,
+                        onDoubleTap: _handleDoubleTap,
+                        onVerticalDragStart: _handleVerticalDragStart,
+                        onVerticalDragUpdate: _handleVerticalDragUpdate,
+                        onHorizontalDragStart: _handleHorizontalDragStart,
+                        onHorizontalDragUpdate: _handleHorizontalDragUpdate,
+                        onHorizontalDragEnd: _handleHorizontalDragEnd,
+                        onHorizontalDragCancel: _handleHorizontalDragCancel,
+                        onLongPressStart: (_) => _startTemporaryFastForward(),
+                        onLongPressEnd: (_) => _stopTemporaryFastForward(),
+                        onLongPressCancel: _stopTemporaryFastForward,
+                        child: playback.when(
+                          loading: () =>
+                              const Center(child: CircularProgressIndicator()),
+                          error: (error, stack) => ErrorRetryView(
+                            message: '播放失败：$error',
+                            onRetry: _retry,
+                          ),
+                          data: (_) => _playbackError != null
+                              ? ErrorRetryView(
+                                  message: '播放失败：$_playbackError',
+                                  onRetry: _retry,
+                                )
+                              : castState.status == CastStatus.casting
+                              ? CastPlaceholder(
+                                  deviceName:
+                                      castState.deviceName ?? 'AirPlay 设备',
+                                  isPlaying: _castIsPlaying,
+                                  position: castState.positionMs > 0
+                                      ? Duration(
+                                          milliseconds: castState.positionMs,
+                                        )
+                                      : _player.state.position,
+                                  duration: castState.durationMs > 0
+                                      ? Duration(
+                                          milliseconds: castState.durationMs,
+                                        )
+                                      : _player.state.duration,
+                                  onPlayPause: () {
+                                    final channel = ref.read(
+                                      airPlayCastChannelProvider,
+                                    );
+                                    if (_castIsPlaying) {
+                                      unawaited(channel.pause());
+                                    } else {
+                                      unawaited(channel.play());
+                                    }
+                                    setState(
+                                      () => _castIsPlaying = !_castIsPlaying,
+                                    );
+                                  },
+                                  onSeek: (value) => unawaited(
+                                    ref
+                                        .read(airPlayCastChannelProvider)
+                                        .seek(value.inMilliseconds),
+                                  ),
+                                  onPreviousEpisode: hasPrevEpisode
+                                      ? _playPreviousEpisode
+                                      : null,
+                                  onNextEpisode: hasNextEpisode
+                                      ? _playNextEpisode
+                                      : null,
+                                  onOpenEpisodes: _toggleDrawer,
+                                )
+                              : Stack(
+                                  fit: StackFit.expand,
+                                  children: [
+                                    if (widget.debugVideoBuilder != null)
+                                      widget.debugVideoBuilder!(
+                                        context,
+                                        _videoFit,
                                       )
-                                    : _player.state.position,
-                                duration: castState.durationMs > 0
-                                    ? Duration(
-                                        milliseconds: castState.durationMs,
-                                      )
-                                    : _player.state.duration,
-                                onPlayPause: () {
-                                  final channel = ref.read(
-                                    airPlayCastChannelProvider,
-                                  );
-                                  if (_castIsPlaying) {
-                                    unawaited(channel.pause());
-                                  } else {
-                                    unawaited(channel.play());
-                                  }
-                                  setState(
-                                    () => _castIsPlaying = !_castIsPlaying,
-                                  );
-                                },
-                                onSeek: (value) => unawaited(
-                                  ref
-                                      .read(airPlayCastChannelProvider)
-                                      .seek(value.inMilliseconds),
+                                    else
+                                      Video(
+                                        controller: _controller!,
+                                        controls: NoVideoControls,
+                                        fit: _videoFit,
+                                        wakelock: false,
+                                      ),
+                                    if (_isBuffering)
+                                      Center(
+                                        child: Column(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            const CircularProgressIndicator(),
+                                            if (_candidates != null &&
+                                                _candidateIndex <
+                                                    _candidates!.length &&
+                                                _candidates![_candidateIndex]
+                                                    is TorrentPlaybackSource) ...[
+                                              const SizedBox(height: 12),
+                                              Container(
+                                                key: const Key(
+                                                  'bt-buffering-telemetry',
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 14,
+                                                      vertical: 6,
+                                                    ),
+                                                decoration: BoxDecoration(
+                                                  color: Colors.black87,
+                                                  borderRadius:
+                                                      BorderRadius.circular(16),
+                                                ),
+                                                child: Text(
+                                                  _btStats != null &&
+                                                          (_btStats!.downloadSpeedBytesPerSec >
+                                                                  0 ||
+                                                              _btStats!
+                                                                      .livePeers >
+                                                                  0)
+                                                      ? 'BT 缓冲中 · ${_btStats!.speedHumanReadable} · 节点 ${_btStats!.livePeers} · ${(_btStats!.progressFraction * 100).toStringAsFixed(1)}%'
+                                                      : '正在连接 BT 节点...',
+                                                  style: const TextStyle(
+                                                    color: Colors.white,
+                                                    fontSize: 12,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                  ],
                                 ),
-                                onPreviousEpisode: hasPrevEpisode
-                                    ? _playPreviousEpisode
-                                    : null,
-                                onNextEpisode: hasNextEpisode
-                                    ? _playNextEpisode
-                                    : null,
-                                onOpenEpisodes: _toggleDrawer,
-                              )
-                            : Stack(
-                                fit: StackFit.expand,
-                                children: [
-                                  if (widget.debugVideoBuilder != null)
-                                    widget.debugVideoBuilder!(
-                                      context,
-                                      _videoFit,
-                                    )
-                                  else
-                                    Video(
-                                      controller: _controller!,
-                                      controls: NoVideoControls,
-                                      fit: _videoFit,
-                                      wakelock: false,
-                                    ),
-                                  if (_isBuffering)
-                                    const Center(
-                                      child: CircularProgressIndicator(),
-                                    ),
-                                ],
-                              ),
+                        ),
                       ),
                     ),
-                  ),
-                  if (_isTempFastForward)
-                    const Positioned(
-                      top: 72,
-                      left: 0,
-                      right: 0,
-                      child: Center(
-                        child: IgnorePointer(
-                          child: Material(
-                            color: Colors.black54,
-                            borderRadius: BorderRadius.all(Radius.circular(20)),
-                            child: Padding(
-                              padding: EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 8,
+                    if (_isTempFastForward)
+                      const Positioned(
+                        top: 72,
+                        left: 0,
+                        right: 0,
+                        child: Center(
+                          child: IgnorePointer(
+                            child: Material(
+                              color: Colors.black54,
+                              borderRadius: BorderRadius.all(
+                                Radius.circular(20),
                               ),
-                              child: Text(
-                                '3.0x 快进中 ⏩',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w600,
+                              child: Padding(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 8,
+                                ),
+                                child: Text(
+                                  '3.0x 快进中 ⏩',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  if (_seekPreviewPosition != null)
-                    Center(
-                      child: IgnorePointer(
-                        child: _SeekPreviewHud(
-                          key: const Key('seek-preview-hud'),
-                          targetPosition: _seekPreviewPosition!,
-                          duration: _player.state.duration,
+                    if (_seekPreviewPosition != null)
+                      Center(
+                        child: IgnorePointer(
+                          child: _SeekPreviewHud(
+                            key: const Key('seek-preview-hud'),
+                            targetPosition: _seekPreviewPosition!,
+                            duration: _player.state.duration,
+                          ),
                         ),
                       ),
-                    ),
-                  if (_showVolumeHud)
-                    Center(
-                      child: _AdjustmentHud(
-                        icon: _volumeIcon(_volume),
-                        value: _volume,
+                    if (_showVolumeHud)
+                      Center(
+                        child: _AdjustmentHud(
+                          icon: _volumeIcon(_volume),
+                          value: _volume,
+                        ),
+                      ),
+                    if (_showBrightnessHud)
+                      Center(
+                        child: _AdjustmentHud(
+                          icon: _brightnessIcon(_brightness),
+                          value: _brightness,
+                        ),
+                      ),
+                    IgnorePointer(
+                      child: AnimatedOpacity(
+                        opacity: _screenshotFlash ? 0.6 : 0.0,
+                        duration: const Duration(milliseconds: 150),
+                        child: Container(color: Colors.white),
                       ),
                     ),
-                  if (_showBrightnessHud)
-                    Center(
-                      child: _AdjustmentHud(
-                        icon: _brightnessIcon(_brightness),
-                        value: _brightness,
+                    _buildDrawer(),
+                    if (topBarVisible)
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: PlayerTopBar(
+                          title:
+                              '${widget.subjectName} · ${_currentEpisode.title}',
+                          sourceBadge: currentSourceBadge,
+                          onBack: () => Navigator.of(context).pop(),
+                          castButtonVisible: castButtonVisible,
+                          isCasting: castState.status == CastStatus.casting,
+                          castingDeviceName: castState.deviceName,
+                          onUnsupportedCastTap: showUnsupportedCastHint
+                              ? _showUnsupportedCastHint
+                              : null,
+                        ),
                       ),
-                    ),
-                  IgnorePointer(
-                    child: AnimatedOpacity(
-                      opacity: _screenshotFlash ? 0.6 : 0.0,
-                      duration: const Duration(milliseconds: 150),
-                      child: Container(color: Colors.white),
-                    ),
-                  ),
-                  _buildDrawer(),
-                  if (topBarVisible)
-                    Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: PlayerTopBar(
-                        title:
-                            '${widget.subjectName} · ${_currentEpisode.title}',
-                        sourceBadge: currentSourceBadge,
-                        onBack: () => Navigator.of(context).pop(),
-                        castButtonVisible: castButtonVisible,
-                        isCasting: castState.status == CastStatus.casting,
-                        castingDeviceName: castState.deviceName,
-                        onUnsupportedCastTap: showUnsupportedCastHint
-                            ? _showUnsupportedCastHint
-                            : null,
-                      ),
-                    ),
-                  if (_controlsVisible &&
-                      castState.status != CastStatus.casting)
-                    Positioned(
-                      left: 0,
-                      right: 0,
-                      bottom: 0,
-                      child: StreamBuilder<bool>(
-                        stream: _player.stream.playing,
-                        initialData: _player.state.playing,
-                        builder: (context, playingSnapshot) {
-                          return StreamBuilder<Duration>(
-                            stream: _player.stream.position,
-                            initialData: _player.state.position,
-                            builder: (context, positionSnapshot) {
-                              return StreamBuilder<Duration>(
-                                stream: _player.stream.duration,
-                                initialData: _player.state.duration,
-                                builder: (context, durationSnapshot) {
-                                  return PlayerBottomBar(
-                                    isPlaying: playingSnapshot.data ?? false,
-                                    position:
-                                        positionSnapshot.data ?? Duration.zero,
-                                    duration:
-                                        durationSnapshot.data ?? Duration.zero,
-                                    onPlayPause: _player.playOrPause,
-                                    onPreviousEpisode: hasPrevEpisode
-                                        ? _playPreviousEpisode
-                                        : null,
-                                    onNextEpisode: hasNextEpisode
-                                        ? _playNextEpisode
-                                        : null,
-                                    onSkipIntro: _skipIntro,
-                                    onSeek: _player.seek,
-                                    showVolumeControl: isDesktopPlatform(),
-                                    volume: _volume * 100.0,
-                                    isMuted: _isMuted,
-                                    onToggleMute: isDesktopPlatform()
-                                        ? _toggleMute
-                                        : null,
-                                    onVolumeChanged: isDesktopPlatform()
-                                        ? (val) => unawaited(
-                                            _setVolume(
-                                              val / 100.0,
-                                              showHud: false,
+                    if (_controlsVisible &&
+                        castState.status != CastStatus.casting)
+                      Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        child: StreamBuilder<bool>(
+                          stream: _player.stream.playing,
+                          initialData: _player.state.playing,
+                          builder: (context, playingSnapshot) {
+                            return StreamBuilder<Duration>(
+                              stream: _player.stream.position,
+                              initialData: _player.state.position,
+                              builder: (context, positionSnapshot) {
+                                return StreamBuilder<Duration>(
+                                  stream: _player.stream.duration,
+                                  initialData: _player.state.duration,
+                                  builder: (context, durationSnapshot) {
+                                    return PlayerBottomBar(
+                                      isPlaying: playingSnapshot.data ?? false,
+                                      position:
+                                          positionSnapshot.data ??
+                                          Duration.zero,
+                                      duration:
+                                          durationSnapshot.data ??
+                                          Duration.zero,
+                                      onPlayPause: _player.playOrPause,
+                                      onPreviousEpisode: hasPrevEpisode
+                                          ? _playPreviousEpisode
+                                          : null,
+                                      onNextEpisode: hasNextEpisode
+                                          ? _playNextEpisode
+                                          : null,
+                                      onSkipIntro: _skipIntro,
+                                      onSeek: _player.seek,
+                                      showVolumeControl: isDesktopPlatform(),
+                                      volume: _volume * 100.0,
+                                      isMuted: _isMuted,
+                                      onToggleMute: isDesktopPlatform()
+                                          ? _toggleMute
+                                          : null,
+                                      onVolumeChanged: isDesktopPlatform()
+                                          ? (val) => unawaited(
+                                              _setVolume(
+                                                val / 100.0,
+                                                showHud: false,
+                                              ),
+                                            )
+                                          : null,
+                                      currentSpeed: _currentSpeed,
+                                      speedOptions: _playbackSpeeds,
+                                      onSpeedSelected: (value) async {
+                                        setState(() => _currentSpeed = value);
+                                        if (!_isTempFastForward) {
+                                          await _player.setRate(value);
+                                        }
+                                        final prefs =
+                                            _playbackPrefs ??
+                                            await _playbackPreferencesFuture;
+                                        await prefs.setDefaultSpeed(value);
+                                        if (mounted && !_isDisposing) {
+                                          await ref
+                                              .read(
+                                                playbackSpeedControllerProvider
+                                                    .notifier,
+                                              )
+                                              .setPlaybackSpeed(value);
+                                        }
+                                      },
+                                      onTrackSwitch: _showTrackSwitchSheet,
+                                      videoFit: _videoFit,
+                                      onVideoFitToggle: _cycleVideoFit,
+                                      onScreenshot: _takeScreenshot,
+                                      downloadState: downloadState,
+                                      downloadActiveCount: activeDownloadCount,
+                                      onDownloadTap: () {
+                                        final currentQueueStatus =
+                                            preferredEpisodeKey == null
+                                            ? null
+                                            : downloadQueue[preferredEpisodeKey]
+                                                  ?.status;
+                                        if (currentQueueStatus ==
+                                                DownloadQueueStatus.paused &&
+                                            preferredEpisodeKey != null) {
+                                          unawaited(
+                                            ref
+                                                .read(
+                                                  downloadQueueControllerProvider
+                                                      .notifier,
+                                                )
+                                                .resume(preferredEpisodeKey),
+                                          );
+                                          ScaffoldMessenger.of(
+                                            context,
+                                          ).showSnackBar(
+                                            const SnackBar(
+                                              content: Text('已恢复离线缓存'),
                                             ),
-                                          )
-                                        : null,
-                                    currentSpeed: _currentSpeed,
-                                    speedOptions: _playbackSpeeds,
-                                    onSpeedSelected: (value) async {
-                                      setState(() => _currentSpeed = value);
-                                      if (!_isTempFastForward) {
-                                        await _player.setRate(value);
-                                      }
-                                      final prefs =
-                                          _playbackPrefs ??
-                                          await _playbackPreferencesFuture;
-                                      await prefs.setDefaultSpeed(value);
-                                      if (mounted && !_isDisposing) {
-                                        await ref
-                                            .read(
-                                              playbackSpeedControllerProvider
-                                                  .notifier,
-                                            )
-                                            .setPlaybackSpeed(value);
-                                      }
-                                    },
-                                    onTrackSwitch: _showTrackSwitchSheet,
-                                    videoFit: _videoFit,
-                                    onVideoFitToggle: _cycleVideoFit,
-                                    onScreenshot: _takeScreenshot,
-                                    downloadState: downloadState,
-                                    downloadActiveCount: activeDownloadCount,
-                                    onDownloadTap: () {
-                                      final alreadyDownloaded =
-                                          downloadState ==
-                                          DownloadButtonState.completed;
-                                      if (shouldEnqueueOnDownloadTap(
-                                        alreadyDownloaded: alreadyDownloaded,
-                                        preferredSource:
-                                            preferredDownloadSource,
-                                      )) {
-                                        ref
-                                            .read(
-                                              downloadQueueControllerProvider
-                                                  .notifier,
-                                            )
-                                            .enqueue(
-                                              subjectId: widget.subjectId,
-                                              subjectName: widget.subjectName,
-                                              episode: preferredDownloadSource!,
-                                            );
-                                      }
-                                      ScaffoldMessenger.of(
-                                        context,
-                                      ).showSnackBar(
-                                        SnackBar(
-                                          content: Text(
-                                            downloadTapMessage(
-                                              alreadyDownloaded:
-                                                  alreadyDownloaded,
-                                              preferredSource:
-                                                  preferredDownloadSource,
-                                              currentSourceId:
-                                                  _currentEpisode.sourceId,
+                                          );
+                                          return;
+                                        }
+                                        final alreadyDownloaded =
+                                            downloadState ==
+                                            DownloadButtonState.completed;
+                                        if (shouldEnqueueOnDownloadTap(
+                                          alreadyDownloaded: alreadyDownloaded,
+                                          preferredSource:
+                                              preferredDownloadSource,
+                                        )) {
+                                          ref
+                                              .read(
+                                                downloadQueueControllerProvider
+                                                    .notifier,
+                                              )
+                                              .enqueue(
+                                                subjectId: widget.subjectId,
+                                                subjectName: widget.subjectName,
+                                                episode:
+                                                    preferredDownloadSource!,
+                                              );
+                                        }
+                                        ScaffoldMessenger.of(
+                                          context,
+                                        ).showSnackBar(
+                                          SnackBar(
+                                            content: Text(
+                                              downloadTapMessage(
+                                                alreadyDownloaded:
+                                                    alreadyDownloaded,
+                                                preferredSource:
+                                                    preferredDownloadSource,
+                                                currentSourceId:
+                                                    _currentEpisode.sourceId,
+                                              ),
                                             ),
                                           ),
-                                        ),
-                                      );
-                                    },
-                                    onLineSwitch:
-                                        (_candidates?.length ?? 0) > 1 &&
-                                            !_isSwitchingCandidate
-                                        ? _showLineSwitchSheet
-                                        : null,
-                                    onDrawerToggle: _toggleDrawer,
-                                    onFullscreenToggle: _toggleFullscreen,
-                                    isFullscreen: _isFullscreen,
-                                    onMoreMenuVisibilityChanged: (open) {
-                                      if (!mounted) return;
-                                      setState(() => _modalSheetOpen = open);
-                                      if (open) {
-                                        _hideControlsTimer?.cancel();
-                                      } else {
-                                        _scheduleHideControls();
-                                      }
-                                    },
-                                  );
-                                },
-                              );
-                            },
-                          );
-                        },
+                                        );
+                                      },
+                                      onLineSwitch:
+                                          (_candidates?.length ?? 0) > 1 &&
+                                              !_isSwitchingCandidate
+                                          ? _showLineSwitchSheet
+                                          : null,
+                                      onDrawerToggle: _toggleDrawer,
+                                      onFullscreenToggle: _toggleFullscreen,
+                                      isFullscreen: _isFullscreen,
+                                      onMoreMenuVisibilityChanged: (open) {
+                                        if (!mounted) return;
+                                        setState(() => _modalSheetOpen = open);
+                                        if (open) {
+                                          _hideControlsTimer?.cancel();
+                                        } else {
+                                          _scheduleHideControls();
+                                        }
+                                      },
+                                    );
+                                  },
+                                );
+                              },
+                            );
+                          },
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
