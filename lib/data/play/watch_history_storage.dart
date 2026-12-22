@@ -155,12 +155,39 @@ class WatchHistoryStorage {
 
   Future<void> upsert(WatchHistoryEntry entry) async {
     final existing = List<WatchHistoryEntry>.of(await getAll());
+    String? preservedImageUrl;
+    if (entry.imageUrl == null || entry.imageUrl!.isEmpty) {
+      for (final item in existing) {
+        if (item.subjectId == entry.subjectId &&
+            item.imageUrl != null &&
+            item.imageUrl!.isNotEmpty) {
+          preservedImageUrl = item.imageUrl;
+          break;
+        }
+      }
+    }
+    final merged = preservedImageUrl != null
+        ? entry.copyWith(imageUrl: preservedImageUrl)
+        : entry;
     existing.removeWhere((item) => item.subjectId == entry.subjectId);
-    existing.insert(0, entry);
+    existing.insert(0, merged);
     final capped = existing.length > maxEntries
         ? existing.sublist(0, maxEntries)
         : existing;
     await _save(capped);
+  }
+
+  /// Updates [imageUrl] for [subjectId] in place without changing list order,
+  /// playback progress, or [WatchHistoryEntry.updatedAtMillis].
+  Future<bool> updateImageUrl(int subjectId, String imageUrl) async {
+    if (imageUrl.isEmpty) return false;
+    final existing = List<WatchHistoryEntry>.of(await getAll());
+    final index = existing.indexWhere((item) => item.subjectId == subjectId);
+    if (index < 0) return false;
+    if (existing[index].imageUrl == imageUrl) return false;
+    existing[index] = existing[index].copyWith(imageUrl: imageUrl);
+    await _save(existing);
+    return true;
   }
 
   Future<void> remove(int subjectId) async {

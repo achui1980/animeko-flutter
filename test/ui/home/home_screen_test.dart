@@ -1,5 +1,6 @@
 import 'package:animeko_flutter/domain/auth/auth_controller.dart';
 import 'package:animeko_flutter/data/play/watch_history_storage.dart';
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
 import 'package:animeko_flutter/domain/download/download_queue_controller.dart';
 import 'package:animeko_flutter/ui/download/download_badge_button.dart';
@@ -22,6 +23,11 @@ class _FakeAuthenticatedController extends AuthController {
 class _FakeUnauthenticatedController extends AuthController {
   @override
   AuthState build() => const AuthUnauthenticated();
+}
+
+class _NoopBangumiEpisodeCollectionApi extends BangumiEpisodeCollectionApi {
+  @override
+  Future<String?> getSubjectCoverUrl(int subjectId) async => null;
 }
 
 class _FakeQueue extends DownloadQueueController {
@@ -125,6 +131,9 @@ void main() {
           ),
           trendingProvider.overrideWith((ref) async => const []),
           watchHistoryStorageProvider.overrideWith((ref) async => storage),
+          bangumiEpisodeCollectionApiProvider.overrideWithValue(
+            _NoopBangumiEpisodeCollectionApi(),
+          ),
         ],
         child: const MaterialApp(home: HomeScreen()),
       ),
@@ -172,6 +181,9 @@ void main() {
           ),
           trendingProvider.overrideWith((ref) async => const []),
           watchHistoryStorageProvider.overrideWith((ref) async => storage),
+          bangumiEpisodeCollectionApiProvider.overrideWithValue(
+            _NoopBangumiEpisodeCollectionApi(),
+          ),
         ],
         child: const MaterialApp(home: HomeScreen()),
       ),

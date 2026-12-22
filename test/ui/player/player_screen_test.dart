@@ -49,6 +49,17 @@ class _TestEpisode implements MediaEpisode {
   final String title;
 }
 
+class _FakeBangumiCoverApi extends BangumiEpisodeCollectionApi {
+  _FakeBangumiCoverApi([this._covers = const {}]);
+  final Map<int, String> _covers;
+
+  @override
+  Future<String?> getSubjectCoverUrl(int subjectId) async => _covers[subjectId];
+
+  @override
+  void close() {}
+}
+
 class _TestPlaybackSource extends MediaPlaybackSource {
   const _TestPlaybackSource(this.url);
 
@@ -367,9 +378,13 @@ void main() {
     LanCastProxyServer? lanProxyServer,
     RqbitEngine? rqbitEngine,
     DownloadQueueController Function()? queueControllerFactory,
+    BangumiEpisodeCollectionApi? bangumiEpisodeApi,
   }) {
     return ProviderScope(
       overrides: [
+        bangumiEpisodeCollectionApiProvider.overrideWithValue(
+          bangumiEpisodeApi ?? _FakeBangumiCoverApi(),
+        ),
         wakelockServiceProvider.overrideWithValue(
           WakelockService(
             enableFn: () async => wakelockCalls.add('enable'),
@@ -1160,6 +1175,33 @@ void main() {
       expect(didPop, isTrue);
       expect(fullscreenTransitions, [true, false]);
       expect(find.byType(PlayerScreen), findsOneWidget);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'resolves and persists subject cover imageUrl into WatchHistoryStorage on first playback',
+    (tester) async {
+      await tester.pumpWidget(
+        buildHarness(
+          initialEpisode: ep1,
+          bangumiEpisodeApi: _FakeBangumiCoverApi(const {
+            subjectId: 'https://lain.bgm.tv/pic/cover/c/frieren.jpg',
+          }),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      final prefs = await SharedPreferences.getInstance();
+      final history = await WatchHistoryStorage(prefs).getAll();
+      expect(history, hasLength(1));
+      expect(
+        history.single.imageUrl,
+        'https://lain.bgm.tv/pic/cover/c/frieren.jpg',
+      );
 
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();

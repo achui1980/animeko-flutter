@@ -4,7 +4,9 @@ import 'package:go_router/go_router.dart';
 
 import '../../data/play/last_played_episode_storage.dart';
 import '../../data/play/watch_history_storage.dart';
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../domain/play/subject_episodes_controller.dart';
+import '../../domain/play/watch_history_cover_backfiller.dart';
 import '../../domain/subject/continue_watching_controller.dart';
 import '../../domain/subject_card.dart';
 import '../common/cached_anime_image.dart';
@@ -29,6 +31,7 @@ class _WatchHistoryViewState extends ConsumerState<WatchHistoryView> {
   Object? _loadError;
   WatchHistoryStorage? _loadedStorage;
   final Set<int> _resumingSubjectIds = <int>{};
+  final Set<int> _attemptedCoverIds = <int>{};
 
   Future<void> _reload(WatchHistoryStorage storage) async {
     try {
@@ -39,6 +42,23 @@ class _WatchHistoryViewState extends ConsumerState<WatchHistoryView> {
         _entries = list;
         _loadError = null;
       });
+      if (list.isEmpty) return;
+      final updated = await backfillWatchHistoryCovers(
+        storage: storage,
+        entries: list,
+        fetchRemoteCover: (id) => ref
+            .read(bangumiEpisodeCollectionApiProvider)
+            .getSubjectCoverUrl(id),
+        isAlive: () => mounted,
+        attemptedSubjectIds: _attemptedCoverIds,
+      );
+      if (updated && mounted) {
+        final refreshed = await storage.getAll();
+        if (!mounted) return;
+        setState(() {
+          _entries = refreshed;
+        });
+      }
     } on Object catch (error) {
       if (!mounted) return;
       setState(() {

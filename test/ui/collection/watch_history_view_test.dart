@@ -1,16 +1,29 @@
 import 'package:animeko_flutter/app/router.dart';
 import 'package:animeko_flutter/data/play/watch_history_storage.dart';
+import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
 import 'package:animeko_flutter/domain/auth/auth_controller.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/ui/collection/watch_history_view.dart';
+import 'package:animeko_flutter/ui/common/cached_anime_image.dart';
 import 'package:animeko_flutter/ui/common/empty_view.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeBangumiCoverApi extends BangumiEpisodeCollectionApi {
+  _FakeBangumiCoverApi(this._covers);
+  final Map<int, String> _covers;
+
+  @override
+  Future<String?> getSubjectCoverUrl(int subjectId) async => _covers[subjectId];
+
+  @override
+  void close() {}
+}
 
 class _FakeAuthController extends AuthController {
   @override
@@ -249,6 +262,48 @@ void main() {
         expect(find.text('PLAYER_PAGE'), findsOneWidget);
         expect(lastNavigatedRoute, contains('/subject/101/play'));
         expect(lastExtra, matchedEpisode);
+      },
+    );
+
+    testWidgets(
+      'backfills missing cover imageUrl for existing entries without covers',
+      (tester) async {
+        final storage = await _seedStorage(const [
+          WatchHistoryEntry(
+            subjectId: 303,
+            subjectName: '药屋少女的呢喃 第三季',
+            imageUrl: null,
+            episodeTitle: '蝗虫',
+            sourceId: 'xifan',
+            positionMs: 60000,
+            durationMs: 1440000,
+            updatedAtMillis: 1700000000000,
+          ),
+        ]);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              watchHistoryStorageProvider.overrideWith((ref) async => storage),
+              bangumiEpisodeCollectionApiProvider.overrideWithValue(
+                _FakeBangumiCoverApi(const {
+                  303: 'https://lain.bgm.tv/pic/cover/c/303.jpg',
+                }),
+              ),
+            ],
+            child: const MaterialApp(home: Scaffold(body: WatchHistoryView())),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final image = tester.widget<CachedAnimeImage>(
+          find.byType(CachedAnimeImage),
+        );
+        expect(image.imageUrl, 'https://lain.bgm.tv/pic/cover/c/303.jpg');
+        expect(
+          (await storage.getAll()).single.imageUrl,
+          'https://lain.bgm.tv/pic/cover/c/303.jpg',
+        );
       },
     );
   });

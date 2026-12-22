@@ -171,5 +171,75 @@ void main() {
         expect(reloaded.single.episodeTitle, '12');
       },
     );
+
+    test(
+      'upsert preserves existing non-empty imageUrl when incoming entry omits imageUrl',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final storage = WatchHistoryStorage(prefs);
+
+        await storage.upsert(
+          _entry(
+            subjectId: 77,
+            imageUrl: 'https://lain.bgm.tv/pic/cover/c/77.jpg',
+            episodeTitle: '01',
+            positionMs: 1000,
+          ),
+        );
+        await storage.upsert(
+          _entry(
+            subjectId: 77,
+            imageUrl: null,
+            episodeTitle: '02',
+            positionMs: 5000,
+          ),
+        );
+
+        final history = await storage.getAll();
+        expect(history, hasLength(1));
+        expect(history.single.episodeTitle, '02');
+        expect(
+          history.single.imageUrl,
+          'https://lain.bgm.tv/pic/cover/c/77.jpg',
+        );
+      },
+    );
+
+    test(
+      'updateImageUrl updates cover in place without reordering or mutating progress',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final storage = WatchHistoryStorage(prefs);
+
+        await storage.upsert(
+          _entry(
+            subjectId: 1,
+            imageUrl: null,
+            positionMs: 3333,
+            updatedAtMillis: 100,
+          ),
+        );
+        await storage.upsert(
+          _entry(
+            subjectId: 2,
+            imageUrl: 'https://lain.bgm.tv/pic/cover/c/02.jpg',
+            positionMs: 4444,
+            updatedAtMillis: 200,
+          ),
+        );
+
+        final updated = await storage.updateImageUrl(
+          1,
+          'https://lain.bgm.tv/pic/cover/c/01.jpg',
+        );
+        expect(updated, isTrue);
+
+        final history = await storage.getAll();
+        expect(history.map((e) => e.subjectId).toList(), [2, 1]);
+        expect(history[1].imageUrl, 'https://lain.bgm.tv/pic/cover/c/01.jpg');
+        expect(history[1].positionMs, 3333);
+        expect(history[1].updatedAtMillis, 100);
+      },
+    );
   });
 }

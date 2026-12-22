@@ -4,7 +4,9 @@ import 'package:go_router/go_router.dart';
 
 import '../../data/play/last_played_episode_storage.dart';
 import '../../data/play/watch_history_storage.dart';
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../domain/play/subject_episodes_controller.dart';
+import '../../domain/play/watch_history_cover_backfiller.dart';
 import '../../domain/subject/continue_watching_controller.dart';
 import '../../domain/subject_card.dart';
 import '../common/cached_anime_image.dart';
@@ -28,6 +30,7 @@ class _ContinueWatchingSectionState
   String? _lastPath;
   int _loadVersion = 0;
   final _resuming = <int>{};
+  final _attemptedCoverIds = <int>{};
 
   @override
   void didChangeDependencies() {
@@ -66,9 +69,25 @@ class _ContinueWatchingSectionState
   Future<void> _reload(WatchHistoryStorage storage) async {
     final version = ++_loadVersion;
     try {
-      final entries = await storage.getAll();
+      final entries = (await storage.getAll()).take(12).toList();
       if (mounted && version == _loadVersion) {
-        setState(() => _entries = entries.take(12).toList());
+        setState(() => _entries = entries);
+      }
+      if (!mounted || entries.isEmpty) return;
+      final updated = await backfillWatchHistoryCovers(
+        storage: storage,
+        entries: entries,
+        fetchRemoteCover: (id) => ref
+            .read(bangumiEpisodeCollectionApiProvider)
+            .getSubjectCoverUrl(id),
+        isAlive: () => mounted,
+        attemptedSubjectIds: _attemptedCoverIds,
+      );
+      if (updated && mounted) {
+        final refreshed = (await storage.getAll()).take(12).toList();
+        if (mounted) {
+          setState(() => _entries = refreshed);
+        }
       }
     } catch (_) {
       if (mounted && version == _loadVersion) setState(() => _entries = []);
@@ -160,7 +179,7 @@ class _ContinueWatchingSectionState
           ),
         ),
         SizedBox(
-          height: 230,
+          height: 256,
           child: ListView.separated(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             scrollDirection: Axis.horizontal,
@@ -171,58 +190,95 @@ class _ContinueWatchingSectionState
               final progress = entry.durationMs > 0
                   ? (entry.positionMs / entry.durationMs).clamp(0.0, 1.0)
                   : 0.0;
+              final theme = Theme.of(context);
+              final colorScheme = theme.colorScheme;
               return SizedBox(
-                width: 150,
+                width: 144,
                 child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
                   onTap: () => _resume(entry),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Stack(
                         children: [
-                          SizedBox(
-                            width: 150,
-                            height: 145,
-                            child:
-                                entry.imageUrl == null ||
-                                    entry.imageUrl!.isEmpty
-                                ? const ColoredBox(
-                                    color: Colors.black12,
-                                    child: Icon(Icons.image),
-                                  )
-                                : CachedAnimeImage(
-                                    imageUrl: entry.imageUrl!,
-                                    fit: BoxFit.cover,
-                                  ),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: SizedBox(
+                              width: 144,
+                              height: 192,
+                              child:
+                                  entry.imageUrl == null ||
+                                      entry.imageUrl!.isEmpty
+                                  ? ColoredBox(
+                                      color:
+                                          colorScheme.surfaceContainerHighest,
+                                      child: Icon(
+                                        Icons.movie_outlined,
+                                        color: colorScheme.onSurfaceVariant,
+                                      ),
+                                    )
+                                  : CachedAnimeImage(
+                                      imageUrl: entry.imageUrl!,
+                                      fit: BoxFit.cover,
+                                    ),
+                            ),
                           ),
                           Positioned(
-                            top: 0,
-                            right: 0,
-                            child: IconButton(
-                              key: ValueKey(
-                                'remove_continue_${entry.subjectId}',
+                            top: 6,
+                            right: 6,
+                            child: Material(
+                              color: Colors.black.withValues(alpha: 0.54),
+                              shape: const CircleBorder(),
+                              clipBehavior: Clip.antiAlias,
+                              child: IconButton(
+                                key: ValueKey(
+                                  'remove_continue_${entry.subjectId}',
+                                ),
+                                tooltip: '移除',
+                                constraints: const BoxConstraints.tightFor(
+                                  width: 28,
+                                  height: 28,
+                                ),
+                                padding: EdgeInsets.zero,
+                                iconSize: 16,
+                                icon: const Icon(
+                                  Icons.close,
+                                  color: Colors.white,
+                                ),
+                                onPressed: () async {
+                                  await storage.remove(entry.subjectId);
+                                  await _reload(storage);
+                                },
                               ),
-                              tooltip: '移除',
-                              icon: const Icon(Icons.close),
-                              onPressed: () async {
-                                await storage.remove(entry.subjectId);
-                                await _reload(storage);
-                              },
                             ),
                           ),
                         ],
                       ),
+                      const SizedBox(height: 6),
                       Text(
                         entry.subjectName,
+                        style: theme.textTheme.titleSmall,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
+                      const SizedBox(height: 2),
                       Text(
                         '${entry.episodeTitle} · ${(progress * 100).round()}%',
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                        ),
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                       ),
-                      LinearProgressIndicator(value: progress),
+                      const SizedBox(height: 4),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(2),
+                        child: LinearProgressIndicator(
+                          value: progress,
+                          minHeight: 3,
+                        ),
+                      ),
                     ],
                   ),
                 ),

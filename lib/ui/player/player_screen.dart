@@ -33,6 +33,7 @@ import '../../data/play/playback_position_storage.dart';
 import '../../data/play/watch_history_storage.dart';
 import '../../data/rss/rss_media_source.dart';
 import '../../data/settings/playback_preferences_storage.dart';
+import '../../data/subject/bangumi_episode_collection_api.dart';
 import '../../data/subject/subject_episode_models.dart';
 import '../../data/torrent/rqbit_engine.dart';
 import '../../data/torrent/torrent_playback_source.dart';
@@ -212,6 +213,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   late final AirPlayCastChannel _castChannel;
   late final LanCastProxyServer _lanCastProxyServer;
   late final WakelockService _wakelockService;
+  String? _resolvedSubjectImageUrl;
+  Future<void>? _coverFetchFuture;
 
   String get _positionKey =>
       '${widget.subjectId}::${_currentEpisode.sourceId}::${_currentEpisode.title}';
@@ -413,15 +416,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
 
     final watchHistory = await _watchHistoryStorageFuture;
-    final existingEntries = await watchHistory.getAll();
-    String? preservedImageUrl;
-    for (final existing in existingEntries) {
-      if (existing.subjectId == widget.subjectId &&
-          existing.imageUrl != null &&
-          existing.imageUrl!.isNotEmpty) {
-        preservedImageUrl = existing.imageUrl;
-        break;
+    var resolvedImageUrl = _resolvedSubjectImageUrl;
+    if (resolvedImageUrl == null || resolvedImageUrl.isEmpty) {
+      final existingEntries = await watchHistory.getAll();
+      for (final existing in existingEntries) {
+        if (existing.subjectId == widget.subjectId &&
+            existing.imageUrl != null &&
+            existing.imageUrl!.isNotEmpty) {
+          resolvedImageUrl = existing.imageUrl;
+          break;
+        }
       }
+    }
+    if (resolvedImageUrl != null && resolvedImageUrl.isNotEmpty) {
+      _resolvedSubjectImageUrl = resolvedImageUrl;
     }
 
     final effectivePosMs = positionMs ?? _player.state.position.inMilliseconds;
@@ -430,7 +438,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       WatchHistoryEntry(
         subjectId: widget.subjectId,
         subjectName: widget.subjectName,
-        imageUrl: preservedImageUrl,
+        imageUrl: resolvedImageUrl,
         episodeTitle: episode.title,
         sourceId: episode.sourceId,
         bangumiEpisodeId: bangumiEpisodeId,
@@ -439,6 +447,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+
+    if ((resolvedImageUrl == null || resolvedImageUrl.isEmpty) &&
+        mounted &&
+        !_isDisposing &&
+        _coverFetchFuture == null) {
+      _coverFetchFuture = () async {
+        try {
+          final remote = await ref
+              .read(bangumiEpisodeCollectionApiProvider)
+              .getSubjectCoverUrl(widget.subjectId);
+          if (remote == null || remote.isEmpty) return;
+          _resolvedSubjectImageUrl = remote;
+          await watchHistory.updateImageUrl(widget.subjectId, remote);
+        } catch (_) {
+          // Best-effort cover lookup.
+        }
+      }();
+    }
   }
 
   void _onPositionChanged(Duration position) {
