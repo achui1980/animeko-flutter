@@ -586,6 +586,7 @@ class MyCollectionSubject {
     required this.name,
     required this.nameCn,
     this.collectionType,
+    this.episodes,
   });
 
   final int subjectId;
@@ -598,6 +599,10 @@ class MyCollectionSubject {
   )
   final CollectionType? collectionType;
 
+  /// Optional embedded episode list when returned by `/v2/subjects/list`.
+  @JsonKey(includeToJson: false)
+  final List<SubjectEpisode>? episodes;
+
   /// Hand-written (not `json_serializable`-generated) because the real
   /// per-item id key was CONFIRMED via live testing (2026-09-02) to be
   /// unreliable: this plan originally guessed `subjectId`, but that key
@@ -606,17 +611,30 @@ class MyCollectionSubject {
   /// itself (the full model behind `GET /v2/subjects/{id}`) uses `id`
   /// for the same underlying value, so this reads either key
   /// defensively rather than guessing a single one again.
-  factory MyCollectionSubject.fromJson(Map<String, dynamic> json) =>
-      MyCollectionSubject(
-        subjectId: ((json['subjectId'] ?? json['id']) as num).toInt(),
-        name: json['name'] as String,
-        nameCn: json['nameCn'] as String,
-        collectionType: collectionTypeFromWireNullable(
-          json['collectionType'] as String?,
-        ),
-      );
+  factory MyCollectionSubject.fromJson(Map<String, dynamic> json) {
+    final rawEpisodes = json['episodes'];
+    final parsedEpisodes = rawEpisodes is List
+        ? rawEpisodes
+              .whereType<Map>()
+              .map((e) => SubjectEpisode.fromJson(Map<String, dynamic>.from(e)))
+              .toList()
+        : null;
+    return MyCollectionSubject(
+      subjectId: ((json['subjectId'] ?? json['id']) as num).toInt(),
+      name: json['name'] as String,
+      nameCn: json['nameCn'] as String,
+      collectionType: collectionTypeFromWireNullable(
+        json['collectionType'] as String?,
+      ),
+      episodes: parsedEpisodes,
+    );
+  }
 
-  Map<String, dynamic> toJson() => _$MyCollectionSubjectToJson(this);
+  Map<String, dynamic> toJson() => {
+    ..._$MyCollectionSubjectToJson(this),
+    if (episodes != null)
+      'episodes': episodes!.map((episode) => episode.toJson()).toList(),
+  };
 }
 
 /// Response of `GET /v2/subjects/list`.

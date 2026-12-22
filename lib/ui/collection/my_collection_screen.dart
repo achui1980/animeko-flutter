@@ -7,6 +7,7 @@ import '../../data/subject/subject_models.dart';
 import '../../domain/auth/auth_controller.dart';
 import '../../domain/auth/auth_state.dart';
 import '../../domain/subject/my_collections_controller.dart';
+import '../../domain/subject/watching_collection_progress_controller.dart';
 import '../../domain/subject_card.dart';
 import '../common/anime_cover_card.dart';
 import '../common/anime_list_item.dart';
@@ -15,6 +16,7 @@ import '../common/error_retry_view.dart';
 import '../common/login_prompt_view.dart';
 import '../subject/subject_navigation.dart';
 import 'watch_history_view.dart';
+import 'watching_progress_widgets.dart';
 
 class MyCollectionScreen extends ConsumerStatefulWidget {
   const MyCollectionScreen({
@@ -277,25 +279,44 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
     final isFiltering = widget.filterQuery.trim().isNotEmpty;
     final showFooter = !isFiltering && (widget.hasMore || _loadMoreFailed);
 
-    return NotificationListener<ScrollEndNotification>(
-      onNotification: (notification) {
-        final metrics = notification.metrics;
-        if (!isFiltering &&
-            widget.hasMore &&
-            !_loadingMore &&
-            metrics.pixels >= metrics.maxScrollExtent - 40) {
-          _loadMore();
-        }
-        return false;
-      },
-      child: widget.isGridView
-          ? _buildGridView(filtered, showFooter)
-          : _buildListView(filtered, showFooter),
+    Future<void> handleRefresh() async {
+      if (widget.type == CollectionType.doing) {
+        invalidateWatchingProgressCache();
+        ref.invalidate(watchingSubjectProgressProvider);
+      }
+      ref.invalidate(myCollectionsControllerProvider(type: widget.type));
+      try {
+        await ref.read(
+          myCollectionsControllerProvider(type: widget.type).future,
+        );
+      } catch (_) {
+        // Error state is handled by _buildCollectionTabBody's ErrorRetryView.
+      }
+    }
+
+    return RefreshIndicator(
+      onRefresh: handleRefresh,
+      child: NotificationListener<ScrollEndNotification>(
+        onNotification: (notification) {
+          final metrics = notification.metrics;
+          if (!isFiltering &&
+              widget.hasMore &&
+              !_loadingMore &&
+              metrics.pixels >= metrics.maxScrollExtent - 40) {
+            _loadMore();
+          }
+          return false;
+        },
+        child: widget.isGridView
+            ? _buildGridView(filtered, showFooter)
+            : _buildListView(filtered, showFooter),
+      ),
     );
   }
 
   Widget _buildListView(List<MyCollectionSubject> items, bool showFooter) {
     return ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
       itemCount: items.length + (showFooter ? 1 : 0),
       itemBuilder: (context, index) {
         if (index == items.length) {
@@ -306,13 +327,36 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
           subject,
           imageUrl: widget.imageUrls[subject.subjectId],
         );
+        final title = (card.nameCn != null && card.nameCn!.isNotEmpty)
+            ? card.nameCn!
+            : card.name;
+        if (widget.type == CollectionType.doing) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+            child: WatchingCollectionListCard(
+              subjectId: subject.subjectId,
+              imageUrl: card.imageUrl ?? '',
+              title: title,
+              subtitle: _collectionLabels[widget.type],
+              onTap: widget.editMode
+                  ? null
+                  : () => openSubjectDetail(context, card),
+              trailing: widget.editMode
+                  ? _StatusMenuButton(
+                      subjectId: subject.subjectId,
+                      currentType: widget.type,
+                    )
+                  : null,
+            ),
+          );
+        }
         return Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           child: Stack(
             children: [
               AnimeListItem(
                 imageUrl: card.imageUrl ?? '',
-                title: card.nameCn ?? card.name,
+                title: title,
                 subtitle: _collectionLabels[widget.type] ?? '',
                 onTap: widget.editMode
                     ? null
@@ -336,6 +380,7 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
 
   Widget _buildGridView(List<MyCollectionSubject> items, bool showFooter) {
     return CustomScrollView(
+      physics: const AlwaysScrollableScrollPhysics(),
       slivers: [
         SliverPadding(
           padding: const EdgeInsets.all(12),
@@ -352,27 +397,41 @@ class _CollectionListState extends ConsumerState<_CollectionList> {
                 subject,
                 imageUrl: widget.imageUrls[subject.subjectId],
               );
+              final title = (card.nameCn != null && card.nameCn!.isNotEmpty)
+                  ? card.nameCn!
+                  : card.name;
+              final editButton = widget.editMode
+                  ? _StatusMenuButton(
+                      subjectId: subject.subjectId,
+                      currentType: widget.type,
+                    )
+                  : null;
+              if (widget.type == CollectionType.doing) {
+                return WatchingCollectionGridCard(
+                  subjectId: subject.subjectId,
+                  imageUrl: card.imageUrl ?? '',
+                  title: title,
+                  subtitle: _collectionLabels[widget.type],
+                  onTap: widget.editMode
+                      ? null
+                      : () => openSubjectDetail(context, card),
+                  editTrailing: editButton,
+                );
+              }
               return Stack(
                 children: [
                   Positioned.fill(
                     child: AnimeCoverCard(
                       imageUrl: card.imageUrl ?? '',
-                      title: card.nameCn ?? card.name,
+                      title: title,
                       subtitle: _collectionLabels[widget.type],
                       onTap: widget.editMode
                           ? null
                           : () => openSubjectDetail(context, card),
                     ),
                   ),
-                  if (widget.editMode)
-                    Positioned(
-                      top: 6,
-                      right: 6,
-                      child: _StatusMenuButton(
-                        subjectId: subject.subjectId,
-                        currentType: widget.type,
-                      ),
-                    ),
+                  if (editButton != null)
+                    Positioned(top: 6, right: 6, child: editButton),
                 ],
               );
             }, childCount: items.length),
