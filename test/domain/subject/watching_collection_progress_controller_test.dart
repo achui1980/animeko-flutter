@@ -431,5 +431,48 @@ void main() {
         verify(() => api.getSubject(1)).called(1);
       },
     );
+
+    test(
+      'evicts cached progress when SubjectEpisodeProgressController mutates while watchingSubjectProgress is unmounted',
+      () async {
+        final api = _MockSubjectApi();
+        when(() => api.getSubject(500)).thenAnswer(
+          (_) async => _detail(500, [
+            _ep(5001, 1, airdate: '2026-01-01'),
+            _ep(5002, 2, airdate: '2026-01-08'),
+          ]),
+        );
+
+        final container = ProviderContainer(
+          overrides: [
+            subjectApiProvider.overrideWithValue(api),
+            watchingProgressNowProvider.overrideWithValue(
+              () => DateTime(2026, 2, 1),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final before = await container.read(
+          watchingSubjectProgressProvider(500).future,
+        );
+        expect(before?.watchedCount, 0);
+
+        // Let autoDispose tear down watchingSubjectProgressProvider(500).
+        await Future<void>.delayed(Duration.zero);
+
+        await container
+            .read(subjectEpisodeProgressControllerProvider(500).notifier)
+            .markWatchedAuto(5001);
+
+        // Allow microtasks after mutation; now re-read watchingSubjectProgressProvider(500).
+        await Future<void>.delayed(Duration.zero);
+        final after = await container.read(
+          watchingSubjectProgressProvider(500).future,
+        );
+        expect(after?.watchedCount, 1);
+        expect(after?.nextEpisode?.episodeId, 5002);
+      },
+    );
   });
 }

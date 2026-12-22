@@ -56,6 +56,7 @@ import '../../domain/settings/proxy_settings_controller.dart';
 import '../../domain/subject/continue_watching_controller.dart';
 import '../../domain/subject/subject_episode_progress_controller.dart';
 import '../../domain/subject/subject_main_episodes_controller.dart';
+import '../../domain/subject/watching_collection_progress_controller.dart';
 import '../../platform/wakelock_service.dart';
 import '../common/error_retry_view.dart';
 import '../download/download_badge_button.dart';
@@ -666,6 +667,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         updatedAtMillis: DateTime.now().millisecondsSinceEpoch,
       ),
     );
+    invalidateWatchingProgressCache(widget.subjectId);
+    if (mounted && !_isDisposing) {
+      ref.invalidate(watchingSubjectProgressProvider(widget.subjectId));
+    }
 
     if ((resolvedImageUrl == null || resolvedImageUrl.isEmpty) &&
         mounted &&

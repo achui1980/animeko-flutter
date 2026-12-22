@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../data/auth/secure_token_storage.dart';
 import '../../data/subject/bangumi_episode_collection_api.dart';
+import 'watching_collection_progress_controller.dart';
 
 part 'subject_episode_progress_controller.g.dart';
 
@@ -185,6 +186,7 @@ class SubjectEpisodeProgressController
   }
 
   Future<void> _writeCache(int id, Map<int, EpisodeWatchStatus> map) async {
+    invalidateWatchingProgressCache(id);
     try {
       final prefs = await SharedPreferences.getInstance();
       final encoded = <String, int>{
