@@ -1,6 +1,7 @@
 // lib/ui/schedule/schedule_screen.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../app/theme/app_spacing.dart';
 import '../../data/subject/collection_type.dart';
@@ -8,6 +9,7 @@ import '../../domain/auth/auth_controller.dart';
 import '../../domain/auth/auth_state.dart';
 import '../../domain/schedule/schedule_controller.dart';
 import '../../domain/schedule/schedule_subject_score.dart';
+import '../../domain/schedule/season_guide_controller.dart';
 import '../../domain/subject/my_collections_controller.dart';
 import '../common/anime_cover_card.dart';
 import '../common/app_action_bar.dart';
@@ -15,6 +17,9 @@ import '../common/error_retry_view.dart';
 import '../common/tag_chip.dart';
 import '../subject/subject_meta_text.dart';
 import '../subject/subject_navigation.dart';
+import 'season_guide_view.dart';
+
+enum ScheduleTopTab { weekly, season }
 
 const _weekdayNames = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
 const _shortWeekdayNames = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -63,7 +68,9 @@ String? formatScheduleEpisodeMetadata({
 }
 
 class ScheduleScreen extends ConsumerStatefulWidget {
-  const ScheduleScreen({super.key});
+  const ScheduleScreen({super.key, this.initialTab = ScheduleTopTab.weekly});
+
+  final ScheduleTopTab initialTab;
 
   @override
   ConsumerState<ScheduleScreen> createState() => _ScheduleScreenState();
@@ -72,12 +79,27 @@ class ScheduleScreen extends ConsumerStatefulWidget {
 class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
   final _scrollController = ScrollController();
 
+  late ScheduleTopTab _currentTab;
   String? _selectedDate;
   bool _onlyFollowing = false;
   bool _didInitialPositioning = false;
   bool _isAnimatingToDay = false;
   bool _loadingMoreFollowing = false;
   bool _isRefreshing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _currentTab = widget.initialTab;
+  }
+
+  @override
+  void didUpdateWidget(covariant ScheduleScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialTab != widget.initialTab) {
+      _currentTab = widget.initialTab;
+    }
+  }
 
   @override
   void dispose() {
@@ -202,116 +224,198 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
     });
   }
 
+  Future<void> _refreshSeason() async {
+    await ref.read(seasonGuideControllerProvider.notifier).refresh();
+  }
+
   @override
   Widget build(BuildContext context) {
-    final daysAsync = ref.watch(scheduleControllerProvider);
-    final isAuthenticated =
-        ref.watch(authControllerProvider) is AuthAuthenticated;
+    final padding = pagePadding(context);
+    final isSeasonTab = _currentTab == ScheduleTopTab.season;
+
+    final daysAsync = isSeasonTab
+        ? null
+        : ref.watch(scheduleControllerProvider);
+    final seasonAsync = isSeasonTab
+        ? ref.watch(seasonGuideControllerProvider)
+        : null;
+    final isAuthenticated = isSeasonTab
+        ? false
+        : ref.watch(authControllerProvider) is AuthAuthenticated;
     final effectiveOnlyFollowing = isAuthenticated && _onlyFollowing;
     final doingCollectionsAsync = effectiveOnlyFollowing
         ? ref.watch(myCollectionsControllerProvider(type: CollectionType.doing))
         : null;
 
-    final isBusy =
-        _isRefreshing ||
-        (daysAsync.isLoading && !daysAsync.hasValue && !daysAsync.hasError);
+    final isBusy = isSeasonTab
+        ? (seasonAsync != null &&
+              seasonAsync.isLoading &&
+              !seasonAsync.hasValue &&
+              !seasonAsync.hasError)
+        : (_isRefreshing ||
+              (daysAsync != null &&
+                  daysAsync.isLoading &&
+                  !daysAsync.hasValue &&
+                  !daysAsync.hasError));
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('追番日历'),
         actions: [
           IconButton(
+            key: const Key('schedule-rankings-button'),
+            icon: const Icon(Icons.emoji_events_outlined),
+            tooltip: '动画排行榜',
+            onPressed: () => context.push('/rankings'),
+          ),
+          IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: '刷新',
-            onPressed: isBusy ? null : _refresh,
+            onPressed: isBusy
+                ? null
+                : (isSeasonTab ? _refreshSeason : _refresh),
           ),
           ...buildStandardActions(context),
         ],
       ),
-      body: daysAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (error, _) =>
-            ErrorRetryView(message: '加载新番时间表失败：$error', onRetry: _refresh),
-        data: (rawDays) {
-          final padding = pagePadding(context);
-          final today = todayDateString(DateTime.now());
-          final todayIndex = rawDays.indexWhere((d) => d.date == today);
-          final hasToday = todayIndex >= 0;
-
-          List<ScheduleDay> displayDays = rawDays;
-          if (effectiveOnlyFollowing && doingCollectionsAsync != null) {
-            if (doingCollectionsAsync case AsyncData(:final value)) {
-              _maybeFetchRemainingFollowingPages(value);
-              final followingIds = {
-                for (final item in value.items) item.subjectId,
-              };
-              displayDays = filterScheduleDaysByFollowing(
-                rawDays,
-                followingIds,
-              );
-            }
-          }
-
-          final String? selectedDate;
-          if (_selectedDate != null &&
-              displayDays.any((d) => d.date == _selectedDate)) {
-            selectedDate = _selectedDate;
-          } else if (hasToday) {
-            selectedDate = today;
-          } else if (displayDays.isNotEmpty) {
-            selectedDate = displayDays.first.date;
-          } else {
-            selectedDate = null;
-          }
-
-          if (!_didInitialPositioning && displayDays.isNotEmpty) {
-            _didInitialPositioning = true;
-            final initialIndex = resolveInitialScheduleDayIndex(
-              displayDays,
-              today,
-            );
-            if (initialIndex > 0) {
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (!mounted || !_scrollController.hasClients) return;
-                final target = _offsetForDayIndex(
-                  displayDays,
-                  initialIndex,
-                ).clamp(0.0, _scrollController.position.maxScrollExtent);
-                _scrollController.jumpTo(target);
-              });
-            }
-          }
-
-          final showJumpToday =
-              hasToday && selectedDate != null && selectedDate != today;
-
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (_isRefreshing) const LinearProgressIndicator(minHeight: 2),
-              _buildTopControlBar(
-                context: context,
-                padding: padding,
-                days: displayDays,
-                selectedDate: selectedDate,
-                todayIndex: todayIndex,
-                showJumpToday: showJumpToday,
-                isAuthenticated: isAuthenticated,
-                effectiveOnlyFollowing: effectiveOnlyFollowing,
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: EdgeInsets.fromLTRB(padding, 8, padding, 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: SegmentedButton<ScheduleTopTab>(
+                key: const Key('schedule-mode-switcher'),
+                showSelectedIcon: false,
+                style: const ButtonStyle(visualDensity: VisualDensity.compact),
+                segments: const [
+                  ButtonSegment<ScheduleTopTab>(
+                    value: ScheduleTopTab.weekly,
+                    icon: Icon(Icons.calendar_view_week_outlined, size: 18),
+                    label: Text('周播时间表'),
+                  ),
+                  ButtonSegment<ScheduleTopTab>(
+                    value: ScheduleTopTab.season,
+                    icon: Icon(Icons.auto_awesome_mosaic_outlined, size: 18),
+                    label: Text('季度新番'),
+                  ),
+                ],
+                selected: {_currentTab},
+                onSelectionChanged: (selection) {
+                  setState(() {
+                    _currentTab = selection.first;
+                  });
+                },
               ),
-              Expanded(
-                child: _buildScheduleBody(
-                  context: context,
-                  padding: padding,
-                  today: today,
-                  displayDays: displayDays,
-                  effectiveOnlyFollowing: effectiveOnlyFollowing,
-                  doingCollectionsAsync: doingCollectionsAsync,
-                ),
-              ),
-            ],
-          );
-        },
+            ),
+          ),
+          Expanded(
+            child: isSeasonTab
+                ? const SeasonGuideView()
+                : daysAsync!.when(
+                    loading: () =>
+                        const Center(child: CircularProgressIndicator()),
+                    error: (error, _) => ErrorRetryView(
+                      message: '加载新番时间表失败：$error',
+                      onRetry: _refresh,
+                    ),
+                    data: (rawDays) {
+                      final today = todayDateString(DateTime.now());
+                      final todayIndex = rawDays.indexWhere(
+                        (d) => d.date == today,
+                      );
+                      final hasToday = todayIndex >= 0;
+
+                      List<ScheduleDay> displayDays = rawDays;
+                      if (effectiveOnlyFollowing &&
+                          doingCollectionsAsync != null) {
+                        if (doingCollectionsAsync case AsyncData(
+                          :final value,
+                        )) {
+                          _maybeFetchRemainingFollowingPages(value);
+                          final followingIds = {
+                            for (final item in value.items) item.subjectId,
+                          };
+                          displayDays = filterScheduleDaysByFollowing(
+                            rawDays,
+                            followingIds,
+                          );
+                        }
+                      }
+
+                      final String? selectedDate;
+                      if (_selectedDate != null &&
+                          displayDays.any((d) => d.date == _selectedDate)) {
+                        selectedDate = _selectedDate;
+                      } else if (hasToday) {
+                        selectedDate = today;
+                      } else if (displayDays.isNotEmpty) {
+                        selectedDate = displayDays.first.date;
+                      } else {
+                        selectedDate = null;
+                      }
+
+                      if (!_didInitialPositioning && displayDays.isNotEmpty) {
+                        _didInitialPositioning = true;
+                        final initialIndex = resolveInitialScheduleDayIndex(
+                          displayDays,
+                          today,
+                        );
+                        if (initialIndex > 0) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted || !_scrollController.hasClients) {
+                              return;
+                            }
+                            final target =
+                                _offsetForDayIndex(
+                                  displayDays,
+                                  initialIndex,
+                                ).clamp(
+                                  0.0,
+                                  _scrollController.position.maxScrollExtent,
+                                );
+                            _scrollController.jumpTo(target);
+                          });
+                        }
+                      }
+
+                      final showJumpToday =
+                          hasToday &&
+                          selectedDate != null &&
+                          selectedDate != today;
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (_isRefreshing)
+                            const LinearProgressIndicator(minHeight: 2),
+                          _buildTopControlBar(
+                            context: context,
+                            padding: padding,
+                            days: displayDays,
+                            selectedDate: selectedDate,
+                            todayIndex: todayIndex,
+                            showJumpToday: showJumpToday,
+                            isAuthenticated: isAuthenticated,
+                            effectiveOnlyFollowing: effectiveOnlyFollowing,
+                          ),
+                          Expanded(
+                            child: _buildScheduleBody(
+                              context: context,
+                              padding: padding,
+                              today: today,
+                              displayDays: displayDays,
+                              effectiveOnlyFollowing: effectiveOnlyFollowing,
+                              doingCollectionsAsync: doingCollectionsAsync,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+          ),
+        ],
       ),
     );
   }

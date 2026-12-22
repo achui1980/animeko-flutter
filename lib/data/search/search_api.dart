@@ -8,15 +8,17 @@ import 'search_sort_by.dart';
 
 part 'search_api.g.dart';
 
-/// GET /v2/subjects/search -- keyword + tags + sort only (season and
-/// rating-range filters are out of scope per the approved design doc).
+/// GET /v2/subjects/search -- keyword, tags, airDates, ranks, ratings, and sort.
 class SearchApi {
   SearchApi(this._dio);
   final Dio _dio;
 
   Future<SearchResponse> search({
-    required String keywords,
+    String keywords = '',
     List<String>? tags,
+    List<String>? airDates,
+    List<String>? ranks,
+    List<String>? ratings,
     SearchSortBy? sortBy,
     int offset = 0,
     int limit = 20,
@@ -26,6 +28,10 @@ class SearchApi {
       queryParameters: {
         'q': keywords,
         if (tags != null && tags.isNotEmpty) 'tags': tags.join(','),
+        if (airDates != null && airDates.isNotEmpty)
+          'airDates': airDates.join(','),
+        if (ranks != null && ranks.isNotEmpty) 'ranks': ranks.join(','),
+        if (ratings != null && ratings.isNotEmpty) 'ratings': ratings.join(','),
         if (sortBy != null) 'sortBy': sortBy.wireValue,
         'offset': offset,
         'limit': limit,

@@ -1,6 +1,7 @@
 // lib/ui/home/home_screen.dart
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../app/theme/app_spacing.dart';
 import '../../domain/auth/auth_controller.dart';
@@ -103,6 +104,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           slivers: [
             _CollapsingHomeAppBar(
               actions: [
+                IconButton(
+                  key: const Key('home-rankings-button'),
+                  icon: const Icon(Icons.emoji_events_outlined),
+                  tooltip: '排行榜',
+                  onPressed: () => context.push('/rankings'),
+                ),
                 IconButton(
                   icon: const Icon(Icons.refresh),
                   tooltip: '刷新',

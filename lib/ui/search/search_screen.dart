@@ -1,6 +1,7 @@
 // lib/ui/search/search_screen.dart
 import 'package:flutter/material.dart' hide SearchController;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 
 import '../../data/search/search_history_repository.dart';
 import '../../data/search/search_sort_by.dart';
@@ -253,52 +254,58 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     if (!searchState.hasActiveSearch) {
       final historyAsync = ref.watch(recentSearchHistoryProvider);
       final history = historyAsync.value ?? const <SearchHistoryEntry>[];
-      if (history.isEmpty) {
-        return const EmptyView(icon: Icons.search, message: '输入关键词或选择标签开始搜索');
-      }
       return ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                '最近搜索',
-                style: Theme.of(
-                  context,
-                ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
-              ),
-              TextButton.icon(
-                onPressed: () =>
-                    ref.read(searchHistoryRepositoryProvider).clearAll(),
-                icon: const Icon(Icons.delete_outline, size: 18),
-                label: const Text('清空历史'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              for (final entry in history)
-                InputChip(
-                  label: Text(entry.query),
-                  onPressed: () {
-                    _controller.text = entry.query;
-                    _controller.selection = TextSelection.collapsed(
-                      offset: entry.query.length,
-                    );
-                    ref
-                        .read(searchControllerProvider.notifier)
-                        .submitSearch(entry.query);
-                  },
-                  onDeleted: () => ref
-                      .read(searchHistoryRepositoryProvider)
-                      .deleteById(entry.id),
+          _buildDiscoveryShortcuts(context),
+          if (history.isEmpty)
+            const Padding(
+              padding: EdgeInsets.only(top: 40),
+              child: EmptyView(icon: Icons.search, message: '输入关键词或选择标签开始搜索'),
+            )
+          else ...[
+            const SizedBox(height: 20),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  '最近搜索',
+                  style: Theme.of(
+                    context,
+                  ).textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
                 ),
-            ],
-          ),
+                TextButton.icon(
+                  onPressed: () =>
+                      ref.read(searchHistoryRepositoryProvider).clearAll(),
+                  icon: const Icon(Icons.delete_outline, size: 18),
+                  label: const Text('清空历史'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                for (final entry in history)
+                  InputChip(
+                    label: Text(entry.query),
+                    onPressed: () {
+                      _controller.text = entry.query;
+                      _controller.selection = TextSelection.collapsed(
+                        offset: entry.query.length,
+                      );
+                      ref
+                          .read(searchControllerProvider.notifier)
+                          .submitSearch(entry.query);
+                    },
+                    onDeleted: () => ref
+                        .read(searchHistoryRepositoryProvider)
+                        .deleteById(entry.id),
+                  ),
+              ],
+            ),
+          ],
         ],
       );
     }
@@ -345,6 +352,115 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             onTap: () => openSubjectDetail(context, card),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildDiscoveryShortcuts(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Row(
+      children: [
+        Expanded(
+          child: _DiscoveryShortcutCard(
+            key: const Key('search-shortcut-season'),
+            icon: Icons.calendar_view_month_outlined,
+            title: '季度新番',
+            subtitle: '按季度浏览当季与历年番剧',
+            accentColor: colorScheme.primaryContainer,
+            foregroundColor: colorScheme.onPrimaryContainer,
+            onTap: () => context.go('/schedule?tab=season'),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: _DiscoveryShortcutCard(
+            key: const Key('search-shortcut-rankings'),
+            icon: Icons.emoji_events_outlined,
+            title: 'Bangumi 排行榜',
+            subtitle: '探索高分佳作与热门收藏',
+            accentColor: colorScheme.tertiaryContainer,
+            foregroundColor: colorScheme.onTertiaryContainer,
+            onTap: () => context.push('/rankings'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _DiscoveryShortcutCard extends StatelessWidget {
+  const _DiscoveryShortcutCard({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.accentColor,
+    required this.foregroundColor,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final Color accentColor;
+  final Color foregroundColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: accentColor,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Icon(icon, color: foregroundColor, size: 22),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

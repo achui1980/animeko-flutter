@@ -9,6 +9,7 @@ import '../ui/collection/my_collection_screen.dart';
 import '../ui/download/download_manager_screen.dart';
 import '../ui/home/home_screen.dart';
 import '../ui/player/player_screen.dart';
+import '../ui/rankings/rankings_screen.dart';
 import '../ui/schedule/schedule_screen.dart';
 import '../ui/search/search_screen.dart';
 import '../ui/settings/proxy_settings_screen.dart';
@@ -34,7 +35,10 @@ GoRouter appRouter(Ref ref) {
         builder: (context, state) {
           final subjectId = int.parse(state.pathParameters['subjectId']!);
           final name = state.uri.queryParameters['name'] ?? '';
-          final imageUrl = state.uri.queryParameters['imageUrl'];
+          final extraImage = state.extra is String
+              ? state.extra as String
+              : null;
+          final imageUrl = state.uri.queryParameters['imageUrl'] ?? extraImage;
           return SubjectDetailScreen(
             subjectId: subjectId,
             subjectName: name,
@@ -72,6 +76,10 @@ GoRouter appRouter(Ref ref) {
         path: '/downloads',
         builder: (context, state) => const DownloadManagerScreen(),
       ),
+      GoRoute(
+        path: '/rankings',
+        builder: (context, state) => const RankingsScreen(),
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) =>
             MainShell(navigationShell: navigationShell),
@@ -108,7 +116,11 @@ GoRouter appRouter(Ref ref) {
             routes: [
               GoRoute(
                 path: '/schedule',
-                builder: (context, state) => const ScheduleScreen(),
+                builder: (context, state) => ScheduleScreen(
+                  initialTab: state.uri.queryParameters['tab'] == 'season'
+                      ? ScheduleTopTab.season
+                      : ScheduleTopTab.weekly,
+                ),
               ),
             ],
           ),

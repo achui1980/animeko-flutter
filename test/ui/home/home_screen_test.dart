@@ -13,6 +13,7 @@ import 'package:animeko_flutter/ui/home/trending_carousel.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeAuthenticatedController extends AuthController {
@@ -387,4 +388,49 @@ void main() {
       expect(find.textContaining('加载推荐失败：'), findsOneWidget);
     },
   );
+
+  testWidgets('AppBar rankings button pushes /rankings', (tester) async {
+    String? pushedLocation;
+    final router = GoRouter(
+      initialLocation: '/home',
+      routes: [
+        GoRoute(path: '/home', builder: (_, _) => const HomeScreen()),
+        GoRoute(
+          path: '/rankings',
+          builder: (_, state) {
+            pushedLocation = state.uri.toString();
+            return const Scaffold(body: Text('RankingsStub'));
+          },
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authControllerProvider.overrideWith(
+            () => _FakeAuthenticatedController(),
+          ),
+          trendingProvider.overrideWith((ref) async => const <SubjectCard>[]),
+          homeRecommendationsControllerProvider.overrideWith(
+            () => _FakeHomeRecommendationsController(),
+          ),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final rankingsBtn = find.byKey(const Key('home-rankings-button'));
+    expect(rankingsBtn, findsOneWidget);
+    expect(find.byTooltip('排行榜'), findsOneWidget);
+
+    await tester.tap(rankingsBtn);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+
+    expect(pushedLocation, '/rankings');
+    expect(find.text('RankingsStub'), findsOneWidget);
+  });
 }
