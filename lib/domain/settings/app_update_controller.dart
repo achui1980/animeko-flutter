@@ -4,8 +4,8 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 part 'app_update_controller.g.dart';
 
-/// Current semantic version of this build (mirrors `pubspec.yaml` `1.4.0+6`).
-const String kCurrentAppVersion = '1.4.0';
+/// Current semantic version of this build (mirrors `pubspec.yaml` `1.5.0+7`).
+const String kCurrentAppVersion = '1.5.0';
 
 /// GitHub REST API endpoint for the latest published release.
 const String kGitHubLatestReleaseUrl =

@@ -273,12 +273,12 @@ void main() {
       expect((result as AppUpdateError).message, contains('频繁'));
     });
 
-    test('currentAppVersionProvider matches 1.4.0 release version', () {
+    test('currentAppVersionProvider matches 1.5.0 release version', () {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
-      expect(kCurrentAppVersion, '1.4.0');
-      expect(container.read(currentAppVersionProvider), '1.4.0');
+      expect(kCurrentAppVersion, '1.5.0');
+      expect(container.read(currentAppVersionProvider), '1.5.0');
     });
   });
 }
