@@ -83,7 +83,7 @@ final class MediaSourcePreferencesControllerProvider
 }
 
 String _$mediaSourcePreferencesControllerHash() =>
-    r'25460e0ec09675fef67248e4c9f58aca5b4a9b8e';
+    r'84122f8fe92126dec86800fc9fb881d3a1517783';
 
 abstract class _$MediaSourcePreferencesController
     extends $AsyncNotifier<MediaSourcePreferences> {

@@ -88,7 +88,7 @@ final class SubjectEpisodeProgressControllerProvider
 }
 
 String _$subjectEpisodeProgressControllerHash() =>
-    r'509a4a0386d6811560e9363226ee31b4210829b5';
+    r'fddf464372a2b81fe94af77abae2ad0a8ae33f65';
 
 /// Manages per-episode watch progress ("Bangumi 点格子") for [subjectId].
 ///

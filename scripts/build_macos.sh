@@ -180,8 +180,9 @@ echo "==> [5/5] bundle rqbit sidecar (optional) & ad-hoc re-sign"
 RQBIT_SOURCE="${RQBIT_BIN:-$(command -v rqbit 2>/dev/null || true)}"
 if [ -n "${RQBIT_SOURCE}" ] && [ -f "${RQBIT_SOURCE}" ]; then
   mkdir -p "${APP_PATH}/Contents/Resources"
+  rm -f "${APP_PATH}/Contents/Resources/rqbit"
   cp "${RQBIT_SOURCE}" "${APP_PATH}/Contents/Resources/rqbit"
-  chmod +x "${APP_PATH}/Contents/Resources/rqbit"
+  chmod 755 "${APP_PATH}/Contents/Resources/rqbit"
   echo "    bundled rqbit: ${RQBIT_SOURCE} -> ${APP_PATH}/Contents/Resources/rqbit"
 else
   echo "    NOTE: rqbit binary not found on host (install via 'brew install rqbit' or set RQBIT_BIN)."

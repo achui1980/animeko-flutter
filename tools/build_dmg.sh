@@ -73,8 +73,9 @@ if [ ! -f "${STAGED_APP}/Contents/Resources/rqbit" ]; then
   RQBIT_SOURCE="${RQBIT_BIN:-$(command -v rqbit 2>/dev/null || true)}"
   if [ -n "${RQBIT_SOURCE}" ] && [ -f "${RQBIT_SOURCE}" ]; then
     mkdir -p "${STAGED_APP}/Contents/Resources"
+    rm -f "${STAGED_APP}/Contents/Resources/rqbit"
     cp "${RQBIT_SOURCE}" "${STAGED_APP}/Contents/Resources/rqbit"
-    chmod +x "${STAGED_APP}/Contents/Resources/rqbit"
+    chmod 755 "${STAGED_APP}/Contents/Resources/rqbit"
     codesign --force --sign - --timestamp=none "${STAGED_APP}/Contents/Resources/rqbit" || true
     if [ -f "${ENTITLEMENTS_PATH}" ]; then
       codesign --force --deep --sign - \
