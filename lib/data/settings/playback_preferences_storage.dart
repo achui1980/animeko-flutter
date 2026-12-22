@@ -10,6 +10,137 @@ const _preferredResolutionKey = 'playback_pref_resolution';
 const _preferredSubtitleLangKey = 'playback_pref_subtitle_lang';
 const _preferredCodecKey = 'playback_pref_codec';
 const _preferredSubgroupKeyPrefix = 'playback_pref_subgroup_';
+const _anime4kPresetKey = 'playback_pref_anime4k_preset';
+const _subFontSizeKey = 'playback_pref_sub_font_size';
+const _subBorderSizeKey = 'playback_pref_sub_border_size';
+const _subVerticalPosKey = 'playback_pref_sub_vertical_pos';
+const _subColorArgbKey = 'playback_pref_sub_color_argb';
+const _subBgOpacityKey = 'playback_pref_sub_bg_opacity';
+const _subOverrideAssKey = 'playback_pref_sub_override_ass';
+
+/// Real-time Anime4K GLSL upscaling preset tiers.
+enum Anime4kPreset {
+  off(label: '关闭', shortLabel: '关闭', description: '原始画面输出，不启用超分着色器'),
+  lite(
+    label: '轻量（低功耗）',
+    shortLabel: '轻量',
+    description: 'Clamp + Restore S + Upscale S，适合笔记本省电或低配设备',
+  ),
+  balanced(
+    label: '均衡（推荐）',
+    shortLabel: '均衡',
+    description: 'Clamp + Restore M + Upscale M，画质与功耗平衡',
+  ),
+  hq(
+    label: '高画质（桌面独显 / M系芯片）',
+    shortLabel: '高画质',
+    description: 'Mode A (HQ)：Clamp + Restore VL + Upscale VL + AutoDownscale',
+  );
+
+  const Anime4kPreset({
+    required this.label,
+    required this.shortLabel,
+    required this.description,
+  });
+
+  final String label;
+  final String shortLabel;
+  final String description;
+}
+
+/// Immutable user preferences for subtitle rendering in libmpv.
+class SubtitleStylePreferences {
+  const SubtitleStylePreferences({
+    this.fontSize = 48,
+    this.borderSize = 2.5,
+    this.verticalPosition = 100,
+    this.colorArgb = whiteArgb,
+    this.backgroundOpacity = 0.0,
+    this.overrideAss = false,
+  });
+
+  static const int minFontSize = 32;
+  static const int maxFontSize = 72;
+  static const double minBorderSize = 0.0;
+  static const double maxBorderSize = 5.0;
+  static const int minVerticalPosition = 70;
+  static const int maxVerticalPosition = 105;
+  static const double minBackgroundOpacity = 0.0;
+  static const double maxBackgroundOpacity = 0.85;
+
+  static const int whiteArgb = 0xFFFFFFFF;
+  static const int warmYellowArgb = 0xFFFFE066;
+  static const int softCyanArgb = 0xFF80E5FF;
+  static const int paleGreenArgb = 0xFFB2F2BB;
+
+  static const defaults = SubtitleStylePreferences();
+
+  final int fontSize;
+  final double borderSize;
+  final int verticalPosition;
+  final int colorArgb;
+  final double backgroundOpacity;
+  final bool overrideAss;
+
+  SubtitleStylePreferences copyWith({
+    int? fontSize,
+    double? borderSize,
+    int? verticalPosition,
+    int? colorArgb,
+    double? backgroundOpacity,
+    bool? overrideAss,
+  }) {
+    return SubtitleStylePreferences(
+      fontSize: fontSize ?? this.fontSize,
+      borderSize: borderSize ?? this.borderSize,
+      verticalPosition: verticalPosition ?? this.verticalPosition,
+      colorArgb: colorArgb ?? this.colorArgb,
+      backgroundOpacity: backgroundOpacity ?? this.backgroundOpacity,
+      overrideAss: overrideAss ?? this.overrideAss,
+    );
+  }
+
+  Map<String, String> toMpvProperties() {
+    final normalizedArgb = colorArgb & 0xFFFFFFFF;
+    final alphaHex = (backgroundOpacity.clamp(0.0, 1.0) * 255)
+        .round()
+        .toRadixString(16)
+        .padLeft(2, '0')
+        .toUpperCase();
+    return {
+      'sub-font-size': '$fontSize',
+      'sub-border-size': borderSize.toStringAsFixed(1),
+      'sub-pos': '$verticalPosition',
+      'sub-color':
+          '#${normalizedArgb.toRadixString(16).padLeft(8, '0').toUpperCase()}',
+      'sub-border-color': '#FF000000',
+      'sub-back-color': '#${alphaHex}000000',
+      'sub-ass-override': overrideAss ? 'force' : 'yes',
+    };
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    return other is SubtitleStylePreferences &&
+        other.fontSize == fontSize &&
+        other.borderSize == borderSize &&
+        other.verticalPosition == verticalPosition &&
+        (other.colorArgb & 0xFFFFFFFF) == (colorArgb & 0xFFFFFFFF) &&
+        other.backgroundOpacity == backgroundOpacity &&
+        other.overrideAss == overrideAss;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+    fontSize,
+    borderSize,
+    verticalPosition,
+    colorArgb & 0xFFFFFFFF,
+    backgroundOpacity,
+    overrideAss,
+  );
+}
 
 /// Persisted playback and media-source selection preferences backed by
 /// [SharedPreferences].
@@ -170,6 +301,113 @@ class PlaybackPreferencesStorage {
     } else {
       await _prefs.setString(key, trimmed);
     }
+  }
+
+  /// Default Anime4K real-time upscaling preset (defaults to
+  /// [Anime4kPreset.off]).
+  Anime4kPreset get anime4kPreset => getAnime4kPreset();
+
+  Anime4kPreset getAnime4kPreset() {
+    final raw = _prefs.get(_anime4kPresetKey);
+    if (raw is String) {
+      final normalized = raw.trim().toLowerCase();
+      for (final preset in Anime4kPreset.values) {
+        if (preset.name.toLowerCase() == normalized) {
+          return preset;
+        }
+      }
+    }
+    return Anime4kPreset.off;
+  }
+
+  Future<void> setAnime4kPreset(Anime4kPreset preset) async {
+    await _prefs.setString(_anime4kPresetKey, preset.name);
+  }
+
+  /// Persisted subtitle styling preferences (defaults to
+  /// [SubtitleStylePreferences.defaults]).
+  SubtitleStylePreferences get subtitleStyle => getSubtitleStyle();
+
+  SubtitleStylePreferences getSubtitleStyle() {
+    final rawFontSize = _prefs.get(_subFontSizeKey);
+    final int fontSize = rawFontSize is num && rawFontSize.isFinite
+        ? rawFontSize.round().clamp(
+            SubtitleStylePreferences.minFontSize,
+            SubtitleStylePreferences.maxFontSize,
+          )
+        : SubtitleStylePreferences.defaults.fontSize;
+
+    final rawBorderSize = _prefs.get(_subBorderSizeKey);
+    final double borderSize = rawBorderSize is num && rawBorderSize.isFinite
+        ? rawBorderSize.toDouble().clamp(
+            SubtitleStylePreferences.minBorderSize,
+            SubtitleStylePreferences.maxBorderSize,
+          )
+        : SubtitleStylePreferences.defaults.borderSize;
+
+    final rawVerticalPos = _prefs.get(_subVerticalPosKey);
+    final int verticalPosition =
+        rawVerticalPos is num && rawVerticalPos.isFinite
+        ? rawVerticalPos.round().clamp(
+            SubtitleStylePreferences.minVerticalPosition,
+            SubtitleStylePreferences.maxVerticalPosition,
+          )
+        : SubtitleStylePreferences.defaults.verticalPosition;
+
+    final rawColorArgb = _prefs.get(_subColorArgbKey);
+    final int colorArgb = rawColorArgb is int
+        ? (rawColorArgb & 0xFFFFFFFF)
+        : SubtitleStylePreferences.defaults.colorArgb;
+
+    final rawBgOpacity = _prefs.get(_subBgOpacityKey);
+    final double backgroundOpacity =
+        rawBgOpacity is num && rawBgOpacity.isFinite
+        ? rawBgOpacity.toDouble().clamp(
+            SubtitleStylePreferences.minBackgroundOpacity,
+            SubtitleStylePreferences.maxBackgroundOpacity,
+          )
+        : SubtitleStylePreferences.defaults.backgroundOpacity;
+
+    final rawOverrideAss = _prefs.get(_subOverrideAssKey);
+    final bool overrideAss = rawOverrideAss is bool
+        ? rawOverrideAss
+        : SubtitleStylePreferences.defaults.overrideAss;
+
+    return SubtitleStylePreferences(
+      fontSize: fontSize,
+      borderSize: borderSize,
+      verticalPosition: verticalPosition,
+      colorArgb: colorArgb,
+      backgroundOpacity: backgroundOpacity,
+      overrideAss: overrideAss,
+    );
+  }
+
+  Future<void> setSubtitleStyle(SubtitleStylePreferences style) async {
+    final clampedFontSize = style.fontSize.clamp(
+      SubtitleStylePreferences.minFontSize,
+      SubtitleStylePreferences.maxFontSize,
+    );
+    final clampedBorderSize = style.borderSize.clamp(
+      SubtitleStylePreferences.minBorderSize,
+      SubtitleStylePreferences.maxBorderSize,
+    );
+    final clampedVerticalPos = style.verticalPosition.clamp(
+      SubtitleStylePreferences.minVerticalPosition,
+      SubtitleStylePreferences.maxVerticalPosition,
+    );
+    final normalizedColorArgb = style.colorArgb & 0xFFFFFFFF;
+    final clampedBgOpacity = style.backgroundOpacity.clamp(
+      SubtitleStylePreferences.minBackgroundOpacity,
+      SubtitleStylePreferences.maxBackgroundOpacity,
+    );
+
+    await _prefs.setInt(_subFontSizeKey, clampedFontSize);
+    await _prefs.setDouble(_subBorderSizeKey, clampedBorderSize);
+    await _prefs.setInt(_subVerticalPosKey, clampedVerticalPos);
+    await _prefs.setInt(_subColorArgbKey, normalizedColorArgb);
+    await _prefs.setDouble(_subBgOpacityKey, clampedBgOpacity);
+    await _prefs.setBool(_subOverrideAssKey, style.overrideAss);
   }
 }
 

@@ -12,6 +12,7 @@ import 'package:animeko_flutter/ui/search/search_screen.dart';
 import 'package:flutter/material.dart' hide SearchController;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _MockSearchApi extends Mock implements SearchApi {}
@@ -517,4 +518,71 @@ void main() {
 
     expect(find.text('Show 21 CN'), findsOneWidget);
   });
+
+  testWidgets(
+    'idle view renders Season Guide and Bangumi Rankings shortcuts that navigate properly',
+    (tester) async {
+      final historyRepo = _InMemorySearchHistoryRepository();
+      String? lastLocation;
+
+      final router = GoRouter(
+        initialLocation: '/search',
+        routes: [
+          GoRoute(path: '/search', builder: (_, _) => const SearchScreen()),
+          GoRoute(
+            path: '/schedule',
+            builder: (_, state) {
+              lastLocation = state.uri.toString();
+              return const Scaffold(body: Text('SeasonStub'));
+            },
+          ),
+          GoRoute(
+            path: '/rankings',
+            builder: (_, state) {
+              lastLocation = state.uri.toString();
+              return Scaffold(
+                appBar: AppBar(),
+                body: const Text('RankingsStub'),
+              );
+            },
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            searchControllerProvider.overrideWith(
+              () => _FakeSearchController(const SearchState()),
+            ),
+            searchHistoryRepositoryProvider.overrideWithValue(historyRepo),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final seasonShortcut = find.byKey(const Key('search-shortcut-season'));
+      final rankingsShortcut = find.byKey(
+        const Key('search-shortcut-rankings'),
+      );
+      expect(seasonShortcut, findsOneWidget);
+      expect(rankingsShortcut, findsOneWidget);
+      expect(find.text('季度新番'), findsOneWidget);
+      expect(find.text('Bangumi 排行榜'), findsOneWidget);
+
+      await tester.tap(rankingsShortcut);
+      await tester.pumpAndSettle();
+      expect(lastLocation, '/rankings');
+      expect(find.text('RankingsStub'), findsOneWidget);
+
+      router.pop();
+      await tester.pumpAndSettle();
+
+      await tester.tap(seasonShortcut);
+      await tester.pumpAndSettle();
+      expect(lastLocation, '/schedule?tab=season');
+      expect(find.text('SeasonStub'), findsOneWidget);
+    },
+  );
 }

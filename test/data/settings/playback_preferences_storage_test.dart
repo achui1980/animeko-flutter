@@ -20,6 +20,8 @@ void main() {
       expect(storage.preferredSubtitleLang, 'any');
       expect(storage.preferredCodec, 'any');
       expect(storage.getPreferredSubgroup(42), isNull);
+      expect(storage.getAnime4kPreset(), Anime4kPreset.off);
+      expect(storage.getSubtitleStyle(), SubtitleStylePreferences.defaults);
     });
 
     test('persists and reads back all scalar preferences', () async {
@@ -123,6 +125,161 @@ void main() {
         );
         await storage.setPreferredResolution('auto');
         expect(storage.preferredResolution, 'auto');
+      },
+    );
+
+    test('exposes expected Anime4kPreset labels and descriptions', () {
+      expect(Anime4kPreset.off.label, '关闭');
+      expect(Anime4kPreset.off.description, '原始画面输出，不启用超分着色器');
+      expect(Anime4kPreset.lite.label, '轻量（低功耗）');
+      expect(
+        Anime4kPreset.lite.description,
+        'Clamp + Restore S + Upscale S，适合笔记本省电或低配设备',
+      );
+      expect(Anime4kPreset.balanced.label, '均衡（推荐）');
+      expect(
+        Anime4kPreset.balanced.description,
+        'Clamp + Restore M + Upscale M，画质与功耗平衡',
+      );
+      expect(Anime4kPreset.hq.label, '高画质（桌面独显 / M系芯片）');
+      expect(
+        Anime4kPreset.hq.description,
+        'Mode A (HQ)：Clamp + Restore VL + Upscale VL + AutoDownscale',
+      );
+    });
+
+    test(
+      'persists Anime4kPreset and falls back to off when unrecognized',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PlaybackPreferencesStorage(prefs);
+
+        for (final preset in Anime4kPreset.values) {
+          await storage.setAnime4kPreset(preset);
+          expect(PlaybackPreferencesStorage(prefs).getAnime4kPreset(), preset);
+        }
+
+        await prefs.setString('playback_pref_anime4k_preset', 'ultra_9000');
+        expect(storage.getAnime4kPreset(), Anime4kPreset.off);
+      },
+    );
+
+    test(
+      'SubtitleStylePreferences supports copyWith, equality, and toMpvProperties',
+      () {
+        const defaults = SubtitleStylePreferences.defaults;
+        expect(defaults.fontSize, 48);
+        expect(defaults.borderSize, 2.5);
+        expect(defaults.verticalPosition, 100);
+        expect(defaults.colorArgb, 0xFFFFFFFF);
+        expect(defaults.backgroundOpacity, 0.0);
+        expect(defaults.overrideAss, isFalse);
+
+        expect(defaults.toMpvProperties(), {
+          'sub-font-size': '48',
+          'sub-border-size': '2.5',
+          'sub-pos': '100',
+          'sub-color': '#FFFFFFFF',
+          'sub-border-color': '#FF000000',
+          'sub-back-color': '#00000000',
+          'sub-ass-override': 'yes',
+        });
+
+        final custom = defaults.copyWith(
+          fontSize: 60,
+          borderSize: 3.2,
+          verticalPosition: 88,
+          colorArgb: 0xFFFFE066,
+          backgroundOpacity: 0.85,
+          overrideAss: true,
+        );
+        expect(custom, isNot(equals(defaults)));
+        expect(
+          custom,
+          equals(
+            const SubtitleStylePreferences(
+              fontSize: 60,
+              borderSize: 3.2,
+              verticalPosition: 88,
+              colorArgb: 0xFFFFE066,
+              backgroundOpacity: 0.85,
+              overrideAss: true,
+            ),
+          ),
+        );
+        expect(
+          custom.hashCode,
+          const SubtitleStylePreferences(
+            fontSize: 60,
+            borderSize: 3.2,
+            verticalPosition: 88,
+            colorArgb: 0xFFFFE066,
+            backgroundOpacity: 0.85,
+            overrideAss: true,
+          ).hashCode,
+        );
+        expect(custom.toMpvProperties(), {
+          'sub-font-size': '60',
+          'sub-border-size': '3.2',
+          'sub-pos': '88',
+          'sub-color': '#FFFFE066',
+          'sub-border-color': '#FF000000',
+          'sub-back-color': '#D9000000',
+          'sub-ass-override': 'force',
+        });
+      },
+    );
+
+    test(
+      'persists SubtitleStylePreferences, clamps ranges, and recovers from bad values',
+      () async {
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PlaybackPreferencesStorage(prefs);
+
+        const style = SubtitleStylePreferences(
+          fontSize: 56,
+          borderSize: 1.5,
+          verticalPosition: 92,
+          colorArgb: 0xFF80E5FF,
+          backgroundOpacity: 0.45,
+          overrideAss: true,
+        );
+        await storage.setSubtitleStyle(style);
+        expect(PlaybackPreferencesStorage(prefs).getSubtitleStyle(), style);
+
+        // Out-of-range values are clamped on write/read.
+        await storage.setSubtitleStyle(
+          const SubtitleStylePreferences(
+            fontSize: 120,
+            borderSize: 9.0,
+            verticalPosition: 20,
+            colorArgb: 0xFFB2F2BB,
+            backgroundOpacity: 1.0,
+            overrideAss: false,
+          ),
+        );
+        final clamped = PlaybackPreferencesStorage(prefs).getSubtitleStyle();
+        expect(clamped.fontSize, 72);
+        expect(clamped.borderSize, 5.0);
+        expect(clamped.verticalPosition, 70);
+        expect(clamped.colorArgb, 0xFFB2F2BB);
+        expect(clamped.backgroundOpacity, 0.85);
+        expect(clamped.overrideAss, isFalse);
+
+        // Corrupted raw values fall back to defaults per field.
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_sub_font_size': 'huge',
+          'playback_pref_sub_border_size': double.nan,
+          'playback_pref_sub_vertical_pos': 'bottom',
+          'playback_pref_sub_color_argb': 'yellow',
+          'playback_pref_sub_bg_opacity': 'opaque',
+          'playback_pref_sub_override_ass': 1,
+        });
+        final corruptedPrefs = await SharedPreferences.getInstance();
+        expect(
+          PlaybackPreferencesStorage(corruptedPrefs).getSubtitleStyle(),
+          SubtitleStylePreferences.defaults,
+        );
       },
     );
   });

@@ -1,5 +1,10 @@
 import 'dart:async';
 
+import 'package:animeko_flutter/data/schedule/schedule_api.dart';
+import 'package:animeko_flutter/data/schedule/season_models.dart';
+import 'package:animeko_flutter/data/search/search_api.dart';
+import 'package:animeko_flutter/data/search/search_models.dart';
+import 'package:animeko_flutter/data/search/search_sort_by.dart';
 import 'package:animeko_flutter/data/subject/collection_type.dart';
 import 'package:animeko_flutter/data/subject/subject_api.dart';
 import 'package:animeko_flutter/data/subject/subject_models.dart';
@@ -7,6 +12,7 @@ import 'package:animeko_flutter/domain/auth/auth_controller.dart';
 import 'package:animeko_flutter/domain/auth/auth_state.dart';
 import 'package:animeko_flutter/domain/schedule/schedule_controller.dart';
 import 'package:animeko_flutter/domain/schedule/schedule_subject_score.dart';
+import 'package:animeko_flutter/domain/schedule/season_guide_controller.dart';
 import 'package:animeko_flutter/domain/subject/my_collections_controller.dart';
 import 'package:animeko_flutter/domain/subject_card.dart';
 import 'package:animeko_flutter/ui/common/anime_cover_card.dart';
@@ -16,9 +22,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_riverpod/misc.dart' show Override;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mocktail/mocktail.dart';
 
 class _MockSubjectApi extends Mock implements SubjectApi {}
+
+class _MockScheduleApi extends Mock implements ScheduleApi {}
+
+class _MockSearchApi extends Mock implements SearchApi {}
 
 class _FakeScheduleController extends ScheduleController {
   _FakeScheduleController(this._days);
@@ -801,4 +812,261 @@ void main() {
       expect(verticalList.controller!.offset, greaterThan(0));
     },
   );
+
+  group('Season Guide mode & Rankings shortcut', () {
+    setUpAll(() {
+      registerFallbackValue(SearchSortBy.collectionDesc);
+    });
+
+    SubjectSearchResult seasonItem(
+      int id,
+      String nameCn, {
+      String score = '8.6',
+    }) {
+      return SubjectSearchResult(
+        id: id,
+        name: 'Orig $id',
+        nameCn: nameCn,
+        imageLarge: 'https://example.com/season_$id.jpg',
+        airDate: '2026-10-03',
+        tags: const [SubjectTag(name: 'TV', count: 20)],
+        score: score,
+      );
+    }
+
+    testWidgets(
+      'switches from 周播时间表 to 季度新番 via schedule-mode-switcher and renders seasonal cards',
+      (tester) async {
+        final scheduleApi = _MockScheduleApi();
+        final searchApi = _MockSearchApi();
+
+        when(() => scheduleApi.getSeasonList()).thenAnswer(
+          (_) async => const [
+            SeasonInfo(year: 2026, season: AnimeSeason.autumn, id: '2026q4'),
+            SeasonInfo(year: 2026, season: AnimeSeason.summer, id: '2026q3'),
+          ],
+        );
+        when(
+          () => searchApi.search(
+            keywords: any(named: 'keywords'),
+            tags: any(named: 'tags'),
+            airDates: any(named: 'airDates'),
+            ranks: any(named: 'ranks'),
+            ratings: any(named: 'ratings'),
+            sortBy: any(named: 'sortBy'),
+            offset: any(named: 'offset'),
+            limit: any(named: 'limit'),
+          ),
+        ).thenAnswer(
+          (_) async =>
+              SearchResponse(items: [seasonItem(301, '胆大党 第二季', score: '8.7')]),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            const [
+              ScheduleDay(
+                date: '2026-10-01',
+                subjects: [SubjectCard(id: 1, name: 'Weekly Show')],
+              ),
+            ],
+            overrides: [
+              scheduleApiProvider.overrideWithValue(scheduleApi),
+              searchApiProvider.overrideWithValue(searchApi),
+              seasonNowClockProvider.overrideWithValue(
+                () => DateTime(2026, 10, 15),
+              ),
+            ],
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byKey(const Key('schedule-mode-switcher')), findsOneWidget);
+        expect(find.text('Weekly Show'), findsOneWidget);
+        verifyNever(() => scheduleApi.getSeasonList());
+
+        // Switch to 季度新番 tab.
+        await tester.tap(find.text('季度新番'));
+        await tester.pumpAndSettle();
+
+        expect(find.text('2026年 · 10月秋番'), findsOneWidget);
+        expect(find.text('2026年 · 7月夏番'), findsOneWidget);
+        expect(find.text('热门追番'), findsOneWidget);
+        expect(find.text('评分最高'), findsOneWidget);
+        expect(find.text('最新开播'), findsOneWidget);
+        expect(find.text('胆大党 第二季'), findsOneWidget);
+        expect(find.bySemanticsLabel('评分 8.7'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'ScheduleScreen(initialTab: season) supports season/sort selection and AppBar 刷新',
+      (tester) async {
+        final scheduleApi = _MockScheduleApi();
+        final searchApi = _MockSearchApi();
+
+        when(() => scheduleApi.getSeasonList()).thenAnswer(
+          (_) async => const [
+            SeasonInfo(year: 2026, season: AnimeSeason.autumn, id: '2026q4'),
+            SeasonInfo(year: 2026, season: AnimeSeason.summer, id: '2026q3'),
+          ],
+        );
+        when(
+          () => searchApi.search(
+            keywords: any(named: 'keywords'),
+            tags: any(named: 'tags'),
+            airDates: any(named: 'airDates'),
+            ranks: any(named: 'ranks'),
+            ratings: any(named: 'ratings'),
+            sortBy: any(named: 'sortBy'),
+            offset: any(named: 'offset'),
+            limit: any(named: 'limit'),
+          ),
+        ).thenAnswer(
+          (_) async => SearchResponse(items: [seasonItem(302, '夏番作品')]),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleApiProvider.overrideWithValue(scheduleApi),
+              searchApiProvider.overrideWithValue(searchApi),
+              seasonNowClockProvider.overrideWithValue(
+                () => DateTime(2026, 10, 15),
+              ),
+            ],
+            child: const MaterialApp(
+              home: ScheduleScreen(initialTab: ScheduleTopTab.season),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        clearInteractions(searchApi);
+
+        // Select summer season.
+        await tester.tap(find.text('2026年 · 7月夏番'));
+        await tester.pumpAndSettle();
+
+        verify(
+          () => searchApi.search(
+            keywords: '',
+            airDates: const ['>=2026-07-01', '<2026-10-01'],
+            sortBy: SearchSortBy.collectionDesc,
+            offset: 0,
+            limit: seasonGuidePageSize,
+          ),
+        ).called(1);
+
+        // Select '评分最高'.
+        await tester.tap(find.text('评分最高'));
+        await tester.pumpAndSettle();
+
+        verify(
+          () => searchApi.search(
+            keywords: '',
+            airDates: const ['>=2026-07-01', '<2026-10-01'],
+            sortBy: SearchSortBy.ratingDesc,
+            offset: 0,
+            limit: seasonGuidePageSize,
+          ),
+        ).called(1);
+
+        // Tap AppBar '刷新' button while on season tab -> calls seasonGuideController.refresh().
+        await tester.tap(find.byTooltip('刷新'));
+        await tester.pumpAndSettle();
+
+        verify(
+          () => searchApi.search(
+            keywords: '',
+            airDates: const ['>=2026-07-01', '<2026-10-01'],
+            sortBy: SearchSortBy.ratingDesc,
+            offset: 0,
+            limit: seasonGuidePageSize,
+          ),
+        ).called(1);
+      },
+    );
+
+    testWidgets(
+      'AppBar 动画排行榜 button pushes /rankings and tapping seasonal card pushes /subject/:id',
+      (tester) async {
+        final scheduleApi = _MockScheduleApi();
+        final searchApi = _MockSearchApi();
+
+        when(() => scheduleApi.getSeasonList()).thenAnswer(
+          (_) async => const [
+            SeasonInfo(year: 2026, season: AnimeSeason.autumn, id: '2026q4'),
+          ],
+        );
+        when(
+          () => searchApi.search(
+            keywords: any(named: 'keywords'),
+            tags: any(named: 'tags'),
+            airDates: any(named: 'airDates'),
+            ranks: any(named: 'ranks'),
+            ratings: any(named: 'ratings'),
+            sortBy: any(named: 'sortBy'),
+            offset: any(named: 'offset'),
+            limit: any(named: 'limit'),
+          ),
+        ).thenAnswer(
+          (_) async => SearchResponse(items: [seasonItem(888, '新番代表作')]),
+        );
+
+        Object? capturedExtra;
+        String? capturedSubjectId;
+        final router = GoRouter(
+          initialLocation: '/schedule',
+          routes: [
+            GoRoute(
+              path: '/schedule',
+              builder: (_, _) =>
+                  const ScheduleScreen(initialTab: ScheduleTopTab.season),
+            ),
+            GoRoute(
+              path: '/rankings',
+              builder: (context, _) =>
+                  Scaffold(appBar: AppBar(title: const Text('Rankings Stub'))),
+            ),
+            GoRoute(
+              path: '/subject/:subjectId',
+              builder: (_, state) {
+                capturedSubjectId = state.pathParameters['subjectId'];
+                capturedExtra = state.extra;
+                return Scaffold(
+                  appBar: AppBar(title: const Text('Subject Stub')),
+                );
+              },
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              scheduleApiProvider.overrideWithValue(scheduleApi),
+              searchApiProvider.overrideWithValue(searchApi),
+            ],
+            child: MaterialApp.router(routerConfig: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Tap AppBar '动画排行榜' shortcut.
+        await tester.tap(find.byTooltip('动画排行榜'));
+        await tester.pumpAndSettle();
+        expect(find.text('Rankings Stub'), findsOneWidget);
+
+        router.pop();
+        await tester.pumpAndSettle();
+
+        // Tap seasonal AnimeCoverCard.
+        await tester.tap(find.text('新番代表作'));
+        await tester.pumpAndSettle();
+        expect(find.text('Subject Stub'), findsOneWidget);
+        expect(capturedSubjectId, '888');
+        expect(capturedExtra, 'https://example.com/season_888.jpg');
+      },
+    );
+  });
 }

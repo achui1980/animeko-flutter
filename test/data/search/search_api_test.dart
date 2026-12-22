@@ -178,4 +178,64 @@ void main() {
     final api = container.read(searchApiProvider);
     expect(api, isA<SearchApi>());
   });
+
+  test(
+    'search supports empty keywords with airDates, ranks, and ratings CSV filters',
+    () async {
+      when(
+        () => dio.get<Map<String, dynamic>>(
+          any(),
+          queryParameters: any(named: 'queryParameters'),
+        ),
+      ).thenAnswer((_) async => jsonResponse({'items': <dynamic>[]}));
+
+      await api.search(
+        keywords: '',
+        airDates: const ['>=2026-10-01', '<2027-01-01'],
+        ranks: const ['>=1'],
+        ratings: const ['>=8.0'],
+        sortBy: SearchSortBy.rankAsc,
+      );
+
+      final captured =
+          verify(
+                () => dio.get<Map<String, dynamic>>(
+                  '/v2/subjects/search',
+                  queryParameters: captureAny(named: 'queryParameters'),
+                ),
+              ).captured.single
+              as Map<String, dynamic>;
+
+      expect(captured['q'], '');
+      expect(captured['airDates'], '>=2026-10-01,<2027-01-01');
+      expect(captured['ranks'], '>=1');
+      expect(captured['ratings'], '>=8.0');
+      expect(captured['sortBy'], 'rankAsc');
+    },
+  );
+
+  test('search omits empty airDates, ranks, and ratings lists', () async {
+    when(
+      () => dio.get<Map<String, dynamic>>(
+        any(),
+        queryParameters: any(named: 'queryParameters'),
+      ),
+    ).thenAnswer((_) async => jsonResponse({'items': <dynamic>[]}));
+
+    await api.search(airDates: const [], ranks: const [], ratings: const []);
+
+    final captured =
+        verify(
+              () => dio.get<Map<String, dynamic>>(
+                '/v2/subjects/search',
+                queryParameters: captureAny(named: 'queryParameters'),
+              ),
+            ).captured.single
+            as Map<String, dynamic>;
+
+    expect(captured['q'], '');
+    expect(captured.containsKey('airDates'), isFalse);
+    expect(captured.containsKey('ranks'), isFalse);
+    expect(captured.containsKey('ratings'), isFalse);
+  });
 }

@@ -106,4 +106,97 @@ void main() {
       expect(find.text('AVC (H.264 兼容性优先/投屏推荐)'), findsOneWidget);
     },
   );
+
+  testWidgets(
+    'shows Anime4K default preset tile, opens picker with descriptions, and persists selection',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = PlaybackPreferencesStorage(prefs);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playbackPreferencesStorageProvider.overrideWith(
+              (ref) async => storage,
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: ListView(children: const [PlaybackPreferencesSection()]),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final anime4kTile = find.byKey(const Key('settings-anime4k-tile'));
+      await tester.scrollUntilVisible(anime4kTile, 120);
+      expect(anime4kTile, findsOneWidget);
+      expect(find.text('Anime4K 实时超分默认档位'), findsOneWidget);
+      expect(find.text(Anime4kPreset.off.label), findsOneWidget);
+
+      await tester.tap(anime4kTile);
+      await tester.pumpAndSettle();
+
+      for (final preset in Anime4kPreset.values) {
+        expect(find.text(preset.label), findsWidgets);
+        expect(find.text(preset.description), findsOneWidget);
+      }
+
+      await tester.tap(find.text(Anime4kPreset.balanced.label));
+      await tester.pumpAndSettle();
+
+      expect(storage.getAnime4kPreset(), Anime4kPreset.balanced);
+      expect(find.text(Anime4kPreset.balanced.label), findsOneWidget);
+    },
+  );
+
+  testWidgets(
+    'shows subtitle style summary tile and resets custom subtitle style to defaults on tap',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final storage = PlaybackPreferencesStorage(prefs);
+      await storage.setSubtitleStyle(
+        const SubtitleStylePreferences(
+          fontSize: 62,
+          borderSize: 4.0,
+          verticalPosition: 88,
+          colorArgb: SubtitleStylePreferences.warmYellowArgb,
+          backgroundOpacity: 0.4,
+          overrideAss: true,
+        ),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            playbackPreferencesStorageProvider.overrideWith(
+              (ref) async => storage,
+            ),
+          ],
+          child: MaterialApp(
+            home: Scaffold(
+              body: ListView(children: const [PlaybackPreferencesSection()]),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final subtitleTile = find.byKey(
+        const Key('settings-subtitle-style-tile'),
+      );
+      await tester.scrollUntilVisible(subtitleTile, 120);
+      expect(subtitleTile, findsOneWidget);
+      expect(find.textContaining('62'), findsOneWidget);
+
+      await tester.tap(subtitleTile);
+      await tester.pumpAndSettle();
+
+      expect(storage.getSubtitleStyle(), SubtitleStylePreferences.defaults);
+      expect(find.textContaining('48'), findsOneWidget);
+    },
+  );
 }

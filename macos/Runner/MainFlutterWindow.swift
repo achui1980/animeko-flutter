@@ -5,6 +5,8 @@ import FlutterMacOS
 class MainFlutterWindow: NSWindow {
   private var airPlayCastEngine: AirPlayCastEngine?
   private var airPlayButtonOverlay: AirPlayButtonOverlay?
+  private var desktopWindowBridge: DesktopWindowBridge?
+  private var nowPlayingBridge: NowPlayingBridge?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -80,6 +82,8 @@ class MainFlutterWindow: NSWindow {
 
     self.airPlayCastEngine = engine
     self.airPlayButtonOverlay = overlay
+    self.desktopWindowBridge = DesktopWindowBridge(window: self, messenger: messenger)
+    self.nowPlayingBridge = NowPlayingBridge(messenger: messenger)
 
     super.awakeFromNib()
   }

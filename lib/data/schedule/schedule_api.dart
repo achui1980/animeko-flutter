@@ -4,6 +4,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../api_client.dart';
 import 'schedule_models.dart';
+import 'season_models.dart';
 
 part 'schedule_api.g.dart';
 
@@ -26,6 +27,30 @@ class ScheduleApi {
       queryParameters: {'today': today, 'timeZone': timeZone},
     );
     return LatestAiringSchedule.fromJson(response.data!);
+  }
+
+  /// GET /v1/schedule/seasons -- available quarterly seasons.
+  Future<List<SeasonInfo>> getSeasonList() async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/v1/schedule/seasons',
+    );
+    final rawList = response.data?['list'] as List<dynamic>? ?? const [];
+    return rawList
+        .whereType<Map<String, dynamic>>()
+        .map(SeasonInfo.fromJson)
+        .toList(growable: false);
+  }
+
+  /// GET /v1/schedule/season/{seasonId} -- anime broadcast entries in a season.
+  Future<List<SeasonAnimeEntry>> getSeasonAnimes(String seasonId) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/v1/schedule/season/$seasonId',
+    );
+    final rawList = response.data?['list'] as List<dynamic>? ?? const [];
+    return rawList
+        .whereType<Map<String, dynamic>>()
+        .map(SeasonAnimeEntry.fromJson)
+        .toList(growable: false);
   }
 }
 

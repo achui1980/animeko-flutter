@@ -6,6 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:path/path.dart' as p;
 
+import '../../data/play/anime4k_shader_manager.dart';
+import '../../data/settings/playback_preferences_storage.dart';
+
 typedef SubtitleFilePicker = Future<XFile?> Function();
 
 Future<XFile?> defaultSubtitleFilePicker() {
@@ -23,7 +26,8 @@ Future<XFile?> defaultSubtitleFilePicker() {
 }
 
 /// Bottom sheet for switching embedded/external subtitle tracks, adjusting
-/// subtitle sync (`sub-delay`), and switching audio tracks.
+/// subtitle sync (`sub-delay`), customizing subtitle appearance, toggling
+/// Anime4K upscaling presets, and switching audio tracks.
 class TrackSwitchSheet extends StatefulWidget {
   const TrackSwitchSheet({
     super.key,
@@ -31,21 +35,54 @@ class TrackSwitchSheet extends StatefulWidget {
     this.initialSubDelay = 0.0,
     this.onSubDelayChanged,
     this.pickSubtitleFile,
+    this.subtitleStyle,
+    this.onSubtitleStyleChanged,
+    this.anime4kPreset,
+    this.onAnime4kPresetChanged,
   });
 
   final Player player;
   final double initialSubDelay;
   final ValueChanged<double>? onSubDelayChanged;
   final SubtitleFilePicker? pickSubtitleFile;
+  final SubtitleStylePreferences? subtitleStyle;
+  final ValueChanged<SubtitleStylePreferences>? onSubtitleStyleChanged;
+  final Anime4kPreset? anime4kPreset;
+  final ValueChanged<Anime4kPreset>? onAnime4kPresetChanged;
 
   @override
   State<TrackSwitchSheet> createState() => _TrackSwitchSheetState();
 }
 
 class _TrackSwitchSheetState extends State<TrackSwitchSheet> {
+  static const List<({String label, int argb, String keyHex})> _colorPresets = [
+    (
+      label: '白',
+      argb: SubtitleStylePreferences.whiteArgb,
+      keyHex: '0xFFFFFFFF',
+    ),
+    (
+      label: '暖黄',
+      argb: SubtitleStylePreferences.warmYellowArgb,
+      keyHex: '0xFFFFE066',
+    ),
+    (
+      label: '青蓝',
+      argb: SubtitleStylePreferences.softCyanArgb,
+      keyHex: '0xFF80E5FF',
+    ),
+    (
+      label: '浅绿',
+      argb: SubtitleStylePreferences.paleGreenArgb,
+      keyHex: '0xFFB2F2BB',
+    ),
+  ];
+
   late Tracks _tracks = widget.player.state.tracks;
   late Track _activeTrack = widget.player.state.track;
   late double _subDelay = widget.initialSubDelay;
+  late SubtitleStylePreferences? _subtitleStyle = widget.subtitleStyle;
+  late Anime4kPreset? _anime4kPreset = widget.anime4kPreset;
 
   StreamSubscription<Tracks>? _tracksSub;
   StreamSubscription<Track>? _trackSub;
@@ -59,6 +96,17 @@ class _TrackSwitchSheetState extends State<TrackSwitchSheet> {
     _trackSub = widget.player.stream.track.listen((track) {
       if (mounted) setState(() => _activeTrack = track);
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant TrackSwitchSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.subtitleStyle != oldWidget.subtitleStyle) {
+      _subtitleStyle = widget.subtitleStyle;
+    }
+    if (widget.anime4kPreset != oldWidget.anime4kPreset) {
+      _anime4kPreset = widget.anime4kPreset;
+    }
   }
 
   @override
@@ -145,26 +193,254 @@ class _TrackSwitchSheetState extends State<TrackSwitchSheet> {
     await widget.player.setSubtitleTrack(track);
   }
 
-  Future<void> _applySubDelay(double rawSeconds) async {
-    final normalized = (rawSeconds * 10).round() / 10.0;
+  Future<void> _setMpvPropertySafe(String key, String value) async {
     try {
-      await (widget.player.platform as dynamic).setProperty(
-        'sub-delay',
-        normalized.toStringAsFixed(1),
-      );
+      await (widget.player.platform as dynamic).setProperty(key, value);
     } catch (_) {
       // Safe no-op on mock/non-native PlatformPlayer implementations.
     }
+  }
+
+  Future<void> _applySubDelay(double rawSeconds) async {
+    final normalized = (rawSeconds * 10).round() / 10.0;
+    await _setMpvPropertySafe('sub-delay', normalized.toStringAsFixed(1));
     if (mounted) {
       setState(() => _subDelay = normalized);
     }
     widget.onSubDelayChanged?.call(normalized);
   }
 
+  Future<void> _updateSubtitleStyle(SubtitleStylePreferences next) async {
+    if (mounted) {
+      setState(() => _subtitleStyle = next);
+    }
+    widget.onSubtitleStyleChanged?.call(next);
+    await Anime4kShaderManager.applySubtitleStyle(next, _setMpvPropertySafe);
+  }
+
+  void _updateAnime4kPreset(Anime4kPreset next) {
+    if (mounted) {
+      setState(() => _anime4kPreset = next);
+    }
+    widget.onAnime4kPresetChanged?.call(next);
+  }
+
   String _formatDelay(double seconds) {
     if (seconds == 0.0) return '0.0s';
     final sign = seconds > 0 ? '+' : '';
     return '$sign${seconds.toStringAsFixed(1)}s';
+  }
+
+  Widget _buildSliderRow({
+    required ThemeData theme,
+    required String label,
+    required String valueLabel,
+    required Key sliderKey,
+    required double value,
+    required double min,
+    required double max,
+    required int divisions,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(label, style: theme.textTheme.bodySmall)),
+              Text(valueLabel, style: theme.textTheme.bodySmall),
+            ],
+          ),
+          Slider(
+            key: sliderKey,
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            divisions: divisions,
+            onChanged: onChanged,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSubtitleStyleSection(
+    ThemeData theme,
+    SubtitleStylePreferences style,
+  ) {
+    return Column(
+      key: const Key('subtitle-style-section'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 24),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 8, 4),
+          child: Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '字幕样式',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: theme.colorScheme.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              TextButton(
+                key: const Key('subtitle-style-reset-button'),
+                onPressed: () =>
+                    _updateSubtitleStyle(SubtitleStylePreferences.defaults),
+                child: const Text('恢复默认'),
+              ),
+            ],
+          ),
+        ),
+        _buildSliderRow(
+          theme: theme,
+          label: '字号大小',
+          valueLabel: '${style.fontSize}',
+          sliderKey: const Key('subtitle-font-size-slider'),
+          value: style.fontSize.toDouble(),
+          min: SubtitleStylePreferences.minFontSize.toDouble(),
+          max: SubtitleStylePreferences.maxFontSize.toDouble(),
+          divisions:
+              SubtitleStylePreferences.maxFontSize -
+              SubtitleStylePreferences.minFontSize,
+          onChanged: (v) =>
+              _updateSubtitleStyle(style.copyWith(fontSize: v.round())),
+        ),
+        _buildSliderRow(
+          theme: theme,
+          label: '垂直位置',
+          valueLabel: '${style.verticalPosition}%',
+          sliderKey: const Key('subtitle-pos-slider'),
+          value: style.verticalPosition.toDouble(),
+          min: SubtitleStylePreferences.minVerticalPosition.toDouble(),
+          max: SubtitleStylePreferences.maxVerticalPosition.toDouble(),
+          divisions:
+              SubtitleStylePreferences.maxVerticalPosition -
+              SubtitleStylePreferences.minVerticalPosition,
+          onChanged: (v) =>
+              _updateSubtitleStyle(style.copyWith(verticalPosition: v.round())),
+        ),
+        _buildSliderRow(
+          theme: theme,
+          label: '描边粗细',
+          valueLabel: style.borderSize.toStringAsFixed(1),
+          sliderKey: const Key('subtitle-border-slider'),
+          value: style.borderSize,
+          min: SubtitleStylePreferences.minBorderSize,
+          max: SubtitleStylePreferences.maxBorderSize,
+          divisions: 10,
+          onChanged: (v) => _updateSubtitleStyle(
+            style.copyWith(borderSize: (v * 10).round() / 10.0),
+          ),
+        ),
+        _buildSliderRow(
+          theme: theme,
+          label: '背景暗盒不透明度',
+          valueLabel: '${(style.backgroundOpacity * 100).round()}%',
+          sliderKey: const Key('subtitle-bg-opacity-slider'),
+          value: style.backgroundOpacity,
+          min: SubtitleStylePreferences.minBackgroundOpacity,
+          max: SubtitleStylePreferences.maxBackgroundOpacity,
+          divisions: 17,
+          onChanged: (v) => _updateSubtitleStyle(
+            style.copyWith(backgroundOpacity: (v * 100).round() / 100.0),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+          child: Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text('字体颜色', style: theme.textTheme.bodySmall),
+              for (final swatch in _colorPresets)
+                ChoiceChip(
+                  key: Key('subtitle-color-${swatch.keyHex}'),
+                  avatar: Container(
+                    width: 12,
+                    height: 12,
+                    decoration: BoxDecoration(
+                      color: Color(swatch.argb),
+                      shape: BoxShape.circle,
+                      border: Border.all(color: Colors.black54),
+                    ),
+                  ),
+                  label: Text(swatch.label),
+                  selected: style.colorArgb == swatch.argb,
+                  onSelected: (_) => _updateSubtitleStyle(
+                    style.copyWith(colorArgb: swatch.argb),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        SwitchListTile(
+          key: const Key('subtitle-override-ass-switch'),
+          dense: true,
+          title: const Text('覆盖内封 ASS 特效字幕样式'),
+          value: style.overrideAss,
+          onChanged: (v) =>
+              _updateSubtitleStyle(style.copyWith(overrideAss: v)),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAnime4kSection(ThemeData theme, Anime4kPreset preset) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Divider(height: 24),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Text(
+            'Anime4K 画质超分',
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: theme.colorScheme.primary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<Anime4kPreset>(
+              key: const Key('player-anime4k-selector'),
+              showSelectedIcon: false,
+              segments: [
+                for (final option in Anime4kPreset.values)
+                  ButtonSegment<Anime4kPreset>(
+                    value: option,
+                    label: Text(option.shortLabel),
+                  ),
+              ],
+              selected: {preset},
+              onSelectionChanged: (selection) {
+                if (selection.isNotEmpty) {
+                  _updateAnime4kPreset(selection.first);
+                }
+              },
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 6, 16, 0),
+          child: Text(
+            preset.description,
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   @override
@@ -174,6 +450,10 @@ class _TrackSwitchSheetState extends State<TrackSwitchSheet> {
     final audios = _selectableAudios();
     final activeSubId = _activeTrack.subtitle.id;
     final activeAudioId = _activeTrack.audio.id;
+    final showSubtitleStyle =
+        _subtitleStyle != null && widget.onSubtitleStyleChanged != null;
+    final showAnime4k =
+        _anime4kPreset != null && widget.onAnime4kPresetChanged != null;
 
     return SafeArea(
       child: ConstrainedBox(
@@ -273,6 +553,9 @@ class _TrackSwitchSheetState extends State<TrackSwitchSheet> {
                 ],
               ),
             ),
+            if (showSubtitleStyle)
+              _buildSubtitleStyleSection(theme, _subtitleStyle!),
+            if (showAnime4k) _buildAnime4kSection(theme, _anime4kPreset!),
             const Divider(height: 24),
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
