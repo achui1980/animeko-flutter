@@ -1,6 +1,7 @@
 // test/ui/player/player_bottom_bar_test.dart
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/ui/download/download_badge_button.dart';
 import 'package:animeko_flutter/ui/player/player_bottom_bar.dart';
 import 'package:flutter/material.dart';
@@ -34,6 +35,10 @@ void main() {
     VoidCallback? onDrawerToggle,
     VoidCallback? onFullscreenToggle,
     bool isFullscreen = false,
+    VoidCallback? onToggleMiniPlayer,
+    bool isMiniPlayer = false,
+    Anime4kPreset anime4kPreset = Anime4kPreset.off,
+    VoidCallback? onAnime4kTap,
   }) {
     return MaterialApp(
       home: Scaffold(
@@ -67,6 +72,10 @@ void main() {
             onDrawerToggle: onDrawerToggle ?? () {},
             onFullscreenToggle: onFullscreenToggle ?? () {},
             isFullscreen: isFullscreen,
+            onToggleMiniPlayer: onToggleMiniPlayer,
+            isMiniPlayer: isMiniPlayer,
+            anime4kPreset: anime4kPreset,
+            onAnime4kTap: onAnime4kTap,
           ),
         ),
       ),
@@ -340,11 +349,68 @@ void main() {
             downloadState: DownloadButtonState.downloading,
             downloadActiveCount: 3,
             onLineSwitch: () {},
+            onToggleMiniPlayer: () {},
+            anime4kPreset: Anime4kPreset.balanced,
+            onAnime4kTap: () {},
           ),
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull, reason: 'No overflow at $size');
       }
+    },
+  );
+
+  testWidgets(
+    'renders mini-player button next to fullscreen when onToggleMiniPlayer is provided',
+    (tester) async {
+      await tester.pumpWidget(buildBar());
+      expect(find.byKey(const Key('mini-player-button')), findsNothing);
+
+      var miniToggled = false;
+      await tester.pumpWidget(
+        buildBar(onToggleMiniPlayer: () => miniToggled = true),
+      );
+
+      final miniButton = find.byKey(const Key('mini-player-button'));
+      expect(miniButton, findsOneWidget);
+      expect(find.byIcon(Icons.picture_in_picture_alt_rounded), findsOneWidget);
+      expect(find.byTooltip('小窗置顶 (P)'), findsOneWidget);
+
+      await tester.tap(miniButton);
+      expect(miniToggled, isTrue);
+    },
+  );
+
+  testWidgets(
+    'more menu displays Anime4K action with preset badge when onAnime4kTap is provided',
+    (tester) async {
+      await tester.pumpWidget(buildBar());
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('more-action-anime4k')), findsNothing);
+
+      await tester.tapAt(Offset.zero);
+      await tester.pumpAndSettle();
+
+      var anime4kTapped = false;
+      await tester.pumpWidget(
+        buildBar(
+          anime4kPreset: Anime4kPreset.balanced,
+          onAnime4kTap: () => anime4kTapped = true,
+        ),
+      );
+
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('more-action-anime4k')), findsOneWidget);
+      expect(find.byIcon(Icons.auto_awesome_rounded), findsOneWidget);
+      expect(find.text('Anime4K 超分'), findsOneWidget);
+      expect(find.text(Anime4kPreset.balanced.label), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('more-action-anime4k')));
+      await tester.pumpAndSettle();
+      expect(anime4kTapped, isTrue);
     },
   );
 }

@@ -6,9 +6,12 @@ import 'dart:ui';
 
 import 'package:animeko_flutter/data/download/downloaded_episode_repository.dart';
 import 'package:animeko_flutter/data/play/airplay_cast_channel.dart';
+import 'package:animeko_flutter/data/play/anime4k_shader_manager.dart';
 import 'package:animeko_flutter/data/play/cast_event.dart';
+import 'package:animeko_flutter/data/play/desktop_window_channel.dart';
 import 'package:animeko_flutter/data/play/lan_cast_proxy_server.dart';
 import 'package:animeko_flutter/data/play/last_played_episode_storage.dart';
+import 'package:animeko_flutter/data/play/now_playing_channel.dart';
 import 'package:animeko_flutter/data/play/watch_history_storage.dart';
 import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
@@ -25,7 +28,10 @@ import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/domain/subject/subject_episode_progress_controller.dart';
 import 'package:animeko_flutter/domain/subject/subject_main_episodes_controller.dart';
 import 'package:animeko_flutter/platform/wakelock_service.dart';
+import 'package:animeko_flutter/ui/player/mini_player_overlay.dart';
+import 'package:animeko_flutter/ui/player/player_bottom_bar.dart';
 import 'package:animeko_flutter/ui/player/player_screen.dart';
+import 'package:animeko_flutter/ui/player/player_top_bar.dart';
 import 'package:animeko_flutter/ui/player/track_switch_sheet.dart';
 import 'package:animeko_flutter/ui/subject/episode_source_grid.dart';
 import 'package:flutter/foundation.dart';
@@ -248,6 +254,7 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
       StreamController<CastEvent>.broadcast();
   final List<String> preparedUrls = <String>[];
   final List<String> startedUrls = <String>[];
+  final List<bool> buttonVisibilityCalls = <bool>[];
   int clearPreparedCalls = 0;
 
   @override
@@ -284,7 +291,9 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
   }) async {}
 
   @override
-  Future<void> setButtonVisible(bool visible) async {}
+  Future<void> setButtonVisible(bool visible) async {
+    buttonVisibilityCalls.add(visible);
+  }
 
   @override
   Future<void> startCast({
@@ -297,6 +306,84 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
 
   void dispose() {
     controller.close();
+  }
+}
+
+class _FakeDesktopWindowChannel extends DesktopWindowChannel {
+  _FakeDesktopWindowChannel({bool isSupported = true})
+    : super(isSupported: isSupported);
+
+  int enterCalls = 0;
+  int exitCalls = 0;
+  int dragCalls = 0;
+  bool mini = false;
+
+  @override
+  Future<void> enterMiniPlayer({
+    double width = 420,
+    double height = 236,
+  }) async {
+    if (!isSupported) return;
+    enterCalls++;
+    mini = true;
+  }
+
+  @override
+  Future<void> exitMiniPlayer() async {
+    if (!isSupported) return;
+    exitCalls++;
+    mini = false;
+  }
+
+  @override
+  Future<void> startWindowDrag() async {
+    if (!isSupported) return;
+    dragCalls++;
+  }
+
+  @override
+  Future<bool> isMiniPlayer() async => mini;
+}
+
+class _FakeNowPlayingChannel extends NowPlayingChannel {
+  _FakeNowPlayingChannel({bool isSupported = true})
+    : super(isSupported: isSupported);
+
+  final StreamController<NowPlayingRemoteEvent> remoteEvents =
+      StreamController<NowPlayingRemoteEvent>.broadcast();
+  final List<NowPlayingMetadata> metadataHistory = <NowPlayingMetadata>[];
+  int clearCalls = 0;
+
+  @override
+  Stream<NowPlayingRemoteEvent> get events =>
+      isSupported ? remoteEvents.stream : const Stream.empty();
+
+  @override
+  Future<void> updateMetadata(NowPlayingMetadata metadata) async {
+    if (!isSupported) return;
+    metadataHistory.add(metadata);
+  }
+
+  @override
+  Future<void> clear() async {
+    if (!isSupported) return;
+    clearCalls++;
+  }
+
+  void dispose() {
+    remoteEvents.close();
+  }
+}
+
+class _TestAnime4kShaderManager extends Anime4kShaderManager {
+  _TestAnime4kShaderManager() : super(isWindows: false);
+
+  @override
+  Future<List<String>> ensureExtracted(Anime4kPreset preset) async {
+    return [
+      for (final file in Anime4kShaderManager.shaderFileNamesFor(preset))
+        '/fake/shaders/$file',
+    ];
   }
 }
 
@@ -349,6 +436,9 @@ void main() {
   late FakePlatformPlayer fakePlatform;
   late Player player;
   late _FakeAirPlayCastChannel castChannel;
+  late _FakeDesktopWindowChannel desktopWindowChannel;
+  late _FakeNowPlayingChannel nowPlayingChannel;
+  late _TestAnime4kShaderManager anime4kManager;
   late List<String> wakelockCalls;
   late List<int> autoMarkedIds;
   late List<BoxFit> observedVideoFits;
@@ -359,6 +449,9 @@ void main() {
     fakePlatform = FakePlatformPlayer();
     player = Player(platformPlayer: fakePlatform);
     castChannel = _FakeAirPlayCastChannel();
+    desktopWindowChannel = _FakeDesktopWindowChannel();
+    nowPlayingChannel = _FakeNowPlayingChannel();
+    anime4kManager = _TestAnime4kShaderManager();
     wakelockCalls = <String>[];
     autoMarkedIds = <int>[];
     observedVideoFits = <BoxFit>[];
@@ -368,6 +461,7 @@ void main() {
   tearDown(() async {
     debugDefaultTargetPlatformOverride = null;
     castChannel.dispose();
+    nowPlayingChannel.dispose();
   });
 
   Widget buildHarness({
@@ -379,7 +473,29 @@ void main() {
     RqbitEngine? rqbitEngine,
     DownloadQueueController Function()? queueControllerFactory,
     BangumiEpisodeCollectionApi? bangumiEpisodeApi,
+    DesktopWindowChannel? overrideDesktopWindowChannel,
+    NowPlayingChannel? overrideNowPlayingChannel,
+    bool pushAsRoute = false,
   }) {
+    Widget buildPlayerWidget() => PlayerScreen(
+      episode: initialEpisode,
+      subjectId: subjectId,
+      subjectName: subjectName,
+      debugPlayer: player,
+      debugVideoBuilder: (context, fit) {
+        observedVideoFits.add(fit);
+        return ColoredBox(
+          key: const Key('debug-video-surface'),
+          color: Colors.black,
+          child: SizedBox.expand(child: Text(fit.name)),
+        );
+      },
+      debugDownloadsDirectoryProvider: downloadsDirectoryProvider,
+      debugSubtitleFilePicker: subtitleFilePicker,
+      debugFullscreenCallback: (enter) async {
+        fullscreenTransitions.add(enter);
+      },
+    );
     return ProviderScope(
       overrides: [
         bangumiEpisodeCollectionApiProvider.overrideWithValue(
@@ -392,6 +508,13 @@ void main() {
           ),
         ),
         airPlayCastChannelProvider.overrideWithValue(castChannel),
+        desktopWindowChannelProvider.overrideWithValue(
+          overrideDesktopWindowChannel ?? desktopWindowChannel,
+        ),
+        nowPlayingChannelProvider.overrideWithValue(
+          overrideNowPlayingChannel ?? nowPlayingChannel,
+        ),
+        anime4kShaderManagerProvider.overrideWithValue(anime4kManager),
         lanCastProxyServerProvider.overrideWithValue(
           lanProxyServer ?? _FakeLanCastProxyServer(),
         ),
@@ -435,25 +558,23 @@ void main() {
         ],
       ],
       child: MaterialApp(
-        home: PlayerScreen(
-          episode: initialEpisode,
-          subjectId: subjectId,
-          subjectName: subjectName,
-          debugPlayer: player,
-          debugVideoBuilder: (context, fit) {
-            observedVideoFits.add(fit);
-            return ColoredBox(
-              key: const Key('debug-video-surface'),
-              color: Colors.black,
-              child: SizedBox.expand(child: Text(fit.name)),
-            );
-          },
-          debugDownloadsDirectoryProvider: downloadsDirectoryProvider,
-          debugSubtitleFilePicker: subtitleFilePicker,
-          debugFullscreenCallback: (enter) async {
-            fullscreenTransitions.add(enter);
-          },
-        ),
+        home: pushAsRoute
+            ? Builder(
+                builder: (context) => Scaffold(
+                  body: TextButton(
+                    key: const Key('open-player-route'),
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => buildPlayerWidget(),
+                        ),
+                      );
+                    },
+                    child: const Text('Open'),
+                  ),
+                ),
+              )
+            : buildPlayerWidget(),
       ),
     );
   }
@@ -1201,6 +1322,304 @@ void main() {
       expect(
         history.single.imageUrl,
         'https://lain.bgm.tv/pic/cover/c/frieren.jpg',
+      );
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    },
+  );
+
+  testWidgets(
+    'mini-player button and P shortcut enter floating mini-player, hide standard chrome, restore via overlay/Escape, and exitMiniPlayer on dispose',
+    (tester) async {
+      await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Enter fullscreen first to verify mini-player exits fullscreen cleanly.
+      await tester.tap(find.byKey(const Key('fullscreen-button')));
+      await tester.pump();
+      expect(fullscreenTransitions, [true]);
+
+      // Tap mini-player button -> exits fullscreen first, then enters mini-player.
+      await tester.tap(find.byKey(const Key('mini-player-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(fullscreenTransitions, [true, false]);
+      expect(desktopWindowChannel.enterCalls, 1);
+      expect(desktopWindowChannel.mini, isTrue);
+      expect(find.byType(MiniPlayerOverlay), findsOneWidget);
+      expect(find.byType(PlayerTopBar), findsNothing);
+      expect(find.byType(PlayerBottomBar), findsNothing);
+      expect(castChannel.buttonVisibilityCalls.last, isFalse);
+
+      // Reveal MiniPlayerOverlay controls via tap, then restore via restore button.
+      await tester.tap(find.byKey(const Key('mini-player-overlay')));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(const Key('mini-player-restore-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(desktopWindowChannel.exitCalls, 1);
+      expect(desktopWindowChannel.mini, isFalse);
+      expect(find.byType(MiniPlayerOverlay), findsNothing);
+      expect(find.byType(PlayerBottomBar), findsOneWidget);
+
+      // Press P shortcut -> enters mini-player again.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyP);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyP);
+      await tester.pump();
+      expect(desktopWindowChannel.enterCalls, 2);
+      expect(find.byType(MiniPlayerOverlay), findsOneWidget);
+
+      // Dragging MiniPlayerOverlay triggers startWindowDrag().
+      await tester.drag(
+        find.byKey(const Key('mini-player-overlay')),
+        const Offset(30, 20),
+      );
+      await tester.pump();
+      expect(desktopWindowChannel.dragCalls, greaterThanOrEqualTo(1));
+
+      // Escape exits mini-player back to normal window.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.escape);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(desktopWindowChannel.exitCalls, 2);
+      expect(find.byType(MiniPlayerOverlay), findsNothing);
+
+      // Re-enter mini-player; system back gesture exits mini-player first without popping.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyP);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyP);
+      await tester.pump();
+      expect(desktopWindowChannel.mini, isTrue);
+      final didInterceptPop = await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(didInterceptPop, isTrue);
+      expect(desktopWindowChannel.mini, isFalse);
+      expect(find.byType(PlayerScreen), findsOneWidget);
+
+      // Re-enter mini-player, then dispose PlayerScreen -> ALWAYS calls exitMiniPlayer().
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyP);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyP);
+      await tester.pump();
+      expect(desktopWindowChannel.mini, isTrue);
+      final exitsBeforeDispose = desktopWindowChannel.exitCalls;
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(desktopWindowChannel.exitCalls, greaterThan(exitsBeforeDispose));
+
+      // Pushing PlayerScreen onto a Navigator and tapping mini-player-close-button
+      // exits mini-player and pops the PlayerScreen route cleanly.
+      fakePlatform = FakePlatformPlayer();
+      player = Player(platformPlayer: fakePlatform);
+      await tester.pumpWidget(
+        buildHarness(initialEpisode: ep1, pushAsRoute: true),
+      );
+      await tester.tap(find.byKey(const Key('open-player-route')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(find.byType(PlayerScreen), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('mini-player-button')));
+      await tester.pump();
+      expect(desktopWindowChannel.mini, isTrue);
+
+      await tester.tap(find.byKey(const Key('mini-player-overlay')));
+      await tester.pump(const Duration(milliseconds: 200));
+      await tester.tap(find.byKey(const Key('mini-player-close-button')));
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      expect(desktopWindowChannel.mini, isFalse);
+      expect(find.byType(PlayerScreen), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'NowPlayingChannel receives metadata updates, handles remote media key commands, and clears on dispose',
+    (tester) async {
+      await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      fakePlatform.emitDuration(const Duration(minutes: 24));
+      await tester.pump();
+
+      expect(nowPlayingChannel.metadataHistory, isNotEmpty);
+      final initialMeta = nowPlayingChannel.metadataHistory.last;
+      expect(initialMeta.title, '第01集');
+      expect(initialMeta.artist, subjectName);
+      expect(
+        initialMeta.durationMs,
+        const Duration(minutes: 24).inMilliseconds,
+      );
+      expect(initialMeta.isPlaying, isTrue);
+      expect(initialMeta.canNext, isTrue);
+      expect(initialMeta.canPrevious, isFalse);
+
+      // Rapid position ticks within <2s are throttled; >=2s pushes an update.
+      final countBeforeTicks = nowPlayingChannel.metadataHistory.length;
+      fakePlatform.emitPosition(const Duration(milliseconds: 500));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(nowPlayingChannel.metadataHistory.length, countBeforeTicks);
+
+      await tester.pump(const Duration(seconds: 2));
+      fakePlatform.emitPosition(const Duration(seconds: 3));
+      await tester.pump();
+      expect(
+        nowPlayingChannel.metadataHistory.length,
+        greaterThan(countBeforeTicks),
+      );
+      expect(nowPlayingChannel.metadataHistory.last.positionMs, 3000);
+
+      // Remote togglePlayPause -> pauses, then resumes.
+      expect(fakePlatform.state.playing, isTrue);
+      nowPlayingChannel.remoteEvents.add(
+        const NowPlayingRemoteEvent(
+          type: NowPlayingRemoteActionType.togglePlayPause,
+        ),
+      );
+      await tester.pump();
+      expect(fakePlatform.state.playing, isFalse);
+
+      nowPlayingChannel.remoteEvents.add(
+        const NowPlayingRemoteEvent(type: NowPlayingRemoteActionType.play),
+      );
+      await tester.pump();
+      expect(fakePlatform.state.playing, isTrue);
+
+      // Remote seek -> seeks player to target positionMs.
+      nowPlayingChannel.remoteEvents.add(
+        const NowPlayingRemoteEvent(
+          type: NowPlayingRemoteActionType.seek,
+          positionMs: 42000,
+        ),
+      );
+      await tester.pump();
+      expect(fakePlatform.seeks, contains(const Duration(seconds: 42)));
+
+      // Remote nextTrack -> advances to ep2 and updates NowPlayingMetadata.
+      nowPlayingChannel.remoteEvents.add(
+        const NowPlayingRemoteEvent(type: NowPlayingRemoteActionType.nextTrack),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(
+        Uri.decodeFull((fakePlatform.lastOpened! as Media).uri),
+        'https://cdn.example.com/第02集.mp4',
+      );
+      expect(nowPlayingChannel.metadataHistory.last.title, '第02集');
+      expect(nowPlayingChannel.metadataHistory.last.canPrevious, isTrue);
+
+      // Dispose -> clears NowPlayingInfoCenter.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      expect(nowPlayingChannel.clearCalls, greaterThanOrEqualTo(1));
+    },
+  );
+
+  testWidgets(
+    'applies subtitle style and Anime4K shaders to mpv properties live and persists to PlaybackPreferencesStorage',
+    (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      SharedPreferences.setMockInitialValues({});
+      final setupPrefs = PlaybackPreferencesStorage(
+        await SharedPreferences.getInstance(),
+      );
+      await setupPrefs.setAnime4kPreset(Anime4kPreset.lite);
+      await setupPrefs.setSubtitleStyle(
+        const SubtitleStylePreferences(
+          fontSize: 54,
+          colorArgb: SubtitleStylePreferences.warmYellowArgb,
+        ),
+      );
+
+      await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      // Startup applies saved subtitle style & Anime4K shaders to mpv.
+      expect(fakePlatform.properties['sub-font-size'], '54');
+      expect(fakePlatform.properties['sub-color'], '#FFFFE066');
+      expect(
+        fakePlatform.properties['glsl-shaders'],
+        contains('Anime4K_Restore_CNN_S.glsl'),
+      );
+
+      // Open TrackSwitchSheet and change subtitle color to softCyan + Anime4K to hq.
+      await tester.tap(find.byKey(const Key('track-pill-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      final cyanChip = find.byKey(const Key('subtitle-color-0xFF80E5FF'));
+      await tester.ensureVisible(cyanChip);
+      await tester.pump();
+      await tester.tap(cyanChip);
+      await tester.pump();
+      expect(fakePlatform.properties['sub-color'], '#FF80E5FF');
+
+      final hqSegment = find.descendant(
+        of: find.byKey(const Key('player-anime4k-selector')),
+        matching: find.text('高画质'),
+      );
+      await tester.ensureVisible(hqSegment);
+      await tester.pump();
+      await tester.tap(hqSegment);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+
+      expect(
+        fakePlatform.properties['glsl-shaders'],
+        contains('Anime4K_Upscale_CNN_x2_VL.glsl'),
+      );
+
+      // Close TrackSwitchSheet, then switch Anime4K via More menu -> more-action-anime4k.
+      Navigator.of(tester.element(find.byType(TrackSwitchSheet))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.byKey(const Key('player-more-menu-button')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.byKey(const Key('more-action-anime4k')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      await tester.tap(find.byKey(const Key('anime4k-sheet-option-balanced')));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(
+        fakePlatform.properties['glsl-shaders'],
+        contains('Anime4K_Upscale_CNN_x2_M.glsl'),
+      );
+      expect(find.textContaining('Anime4K 超分：均衡（推荐）'), findsOneWidget);
+
+      final prefs = PlaybackPreferencesStorage(
+        await SharedPreferences.getInstance(),
+      );
+      expect(prefs.getAnime4kPreset(), Anime4kPreset.balanced);
+      expect(
+        prefs.getSubtitleStyle().colorArgb,
+        SubtitleStylePreferences.softCyanArgb,
+      );
+
+      // Switching to next episode re-applies mpv properties after opening new media.
+      fakePlatform.properties.clear();
+      await tester.tap(find.byIcon(Icons.skip_next_rounded));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(fakePlatform.properties['sub-color'], '#FF80E5FF');
+      expect(
+        fakePlatform.properties['glsl-shaders'],
+        contains('Anime4K_Upscale_CNN_x2_M.glsl'),
       );
 
       await tester.pumpWidget(const SizedBox.shrink());

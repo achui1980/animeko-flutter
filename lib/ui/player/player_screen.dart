@@ -27,8 +27,11 @@ import 'package:screen_brightness/screen_brightness.dart';
 import '../../app/theme/app_theme.dart';
 import '../../data/download/downloaded_episode_repository.dart';
 import '../../data/play/airplay_cast_channel.dart';
+import '../../data/play/anime4k_shader_manager.dart';
+import '../../data/play/desktop_window_channel.dart';
 import '../../data/play/lan_cast_proxy_server.dart';
 import '../../data/play/last_played_episode_storage.dart';
+import '../../data/play/now_playing_channel.dart';
 import '../../data/play/playback_position_storage.dart';
 import '../../data/play/watch_history_storage.dart';
 import '../../data/rss/rss_media_source.dart';
@@ -60,6 +63,7 @@ import '../home/trending_carousel.dart' show isDesktopPlatform;
 import '../subject/episode_source_grid.dart';
 import 'cast_placeholder.dart';
 import 'line_switch_sheet.dart';
+import 'mini_player_overlay.dart';
 import 'player_bottom_bar.dart';
 import 'player_top_bar.dart';
 import 'track_switch_sheet.dart';
@@ -148,6 +152,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   StreamSubscription<String>? _errorSubscription;
   StreamSubscription<bool>? _playingSubscription;
   StreamSubscription<Duration>? _positionSubscription;
+  StreamSubscription<Duration>? _durationSubscription;
+  StreamSubscription<double>? _rateSubscription;
+  StreamSubscription<NowPlayingRemoteEvent>? _nowPlayingSubscription;
 
   Timer? _bufferTimeoutTimer;
   bool _hasAdvancedToNextEpisode = false;
@@ -156,14 +163,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   Timer? _hideControlsTimer;
 
   Timer? _savePositionTimer;
+  Timer? _nowPlayingCooldownTimer;
+  bool? _lastNowPlayingCanNext;
+  bool? _lastNowPlayingCanPrevious;
 
-  // --- Playback preferences, aspect ratio, subtitle delay, fullscreen ---
+  // --- Playback preferences, aspect ratio, subtitle delay, fullscreen, mini-player ---
   PlaybackPreferencesStorage? _playbackPrefs;
   double _currentSpeed = 1.0;
   bool _initialSpeedLoaded = false;
+  SubtitleStylePreferences _subtitleStyle = SubtitleStylePreferences.defaults;
+  Anime4kPreset _anime4kPreset = Anime4kPreset.off;
+  bool _playbackStylesLoaded = false;
   double _subDelaySeconds = 0.0;
   BoxFit _videoFit = BoxFit.contain;
   bool _isFullscreen = false;
+  bool _isMiniPlayer = false;
 
   // --- Volume/brightness & mute state (0.0-1.0 fraction) ---
   double _volume = 1.0;
@@ -213,11 +227,16 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   late final AirPlayCastChannel _castChannel;
   late final LanCastProxyServer _lanCastProxyServer;
   late final WakelockService _wakelockService;
+  late final DesktopWindowChannel _desktopWindowChannel;
+  late final NowPlayingChannel _nowPlayingChannel;
+  late final Anime4kShaderManager _anime4kShaderManager;
   String? _resolvedSubjectImageUrl;
   Future<void>? _coverFetchFuture;
 
   String get _positionKey =>
       '${widget.subjectId}::${_currentEpisode.sourceId}::${_currentEpisode.title}';
+
+  String get _displayTitle => _currentEpisode.title;
 
   @override
   void initState() {
@@ -234,22 +253,50 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _castChannel = ref.read(airPlayCastChannelProvider);
     _lanCastProxyServer = ref.read(lanCastProxyServerProvider);
     _wakelockService = ref.read(wakelockServiceProvider);
+    _desktopWindowChannel = ref.read(desktopWindowChannelProvider);
+    _nowPlayingChannel = ref.read(nowPlayingChannelProvider);
+    _anime4kShaderManager = ref.read(anime4kShaderManagerProvider);
     _isCasting = ref.read(castControllerProvider).status == CastStatus.casting;
 
     unawaited(
       _playbackPreferencesFuture.then((prefs) {
         _playbackPrefs = prefs;
-        if (!_initialSpeedLoaded && mounted) {
-          setState(() => _currentSpeed = prefs.defaultSpeed);
+        final initialSubtitleStyle = prefs.getSubtitleStyle();
+        final initialAnime4k = prefs.getAnime4kPreset();
+        if (mounted) {
+          setState(() {
+            if (!_initialSpeedLoaded) {
+              _currentSpeed = prefs.defaultSpeed;
+            }
+            if (!_playbackStylesLoaded) {
+              _subtitleStyle = initialSubtitleStyle;
+              _anime4kPreset = initialAnime4k;
+              _playbackStylesLoaded = true;
+            }
+          });
         }
+        unawaited(_applyMpvVisualPreferences());
       }),
+    );
+
+    _nowPlayingSubscription = _nowPlayingChannel.events.listen(
+      _handleNowPlayingEvent,
     );
 
     _playingSubscription = _player.stream.playing.listen((playing) {
       if (_isDisposing || !mounted) return;
       _syncWakelock(isPlaying: playing);
+      _pushNowPlayingMetadata(force: true);
     });
     _positionSubscription = _player.stream.position.listen(_onPositionChanged);
+    _durationSubscription = _player.stream.duration.listen((_) {
+      if (_isDisposing || !mounted) return;
+      _pushNowPlayingMetadata(force: true);
+    });
+    _rateSubscription = _player.stream.rate.listen((_) {
+      if (_isDisposing || !mounted) return;
+      _pushNowPlayingMetadata(force: true);
+    });
     _bufferingSubscription = _player.stream.buffering.listen((buffering) {
       if (mounted) setState(() => _isBuffering = buffering);
       if (buffering) {
@@ -297,6 +344,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         durationMs: 0,
       ),
     );
+    unawaited(Future.microtask(() => _pushNowPlayingMetadata(force: true)));
     _scheduleHideControls();
   }
 
@@ -308,6 +356,177 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         isCasting: _isCasting,
       ),
     );
+  }
+
+  void _togglePlayPause() {
+    if (_isCasting) {
+      if (_castIsPlaying) {
+        unawaited(_castChannel.pause());
+      } else {
+        unawaited(_castChannel.play());
+      }
+      if (mounted) {
+        setState(() => _castIsPlaying = !_castIsPlaying);
+      }
+      _pushNowPlayingMetadata(force: true);
+      return;
+    }
+    unawaited(_player.playOrPause());
+  }
+
+  void _handleNowPlayingEvent(NowPlayingRemoteEvent event) {
+    if (_isDisposing || !mounted) return;
+    switch (event.type) {
+      case NowPlayingRemoteActionType.play:
+        if (_isCasting) {
+          unawaited(_castChannel.play());
+          setState(() => _castIsPlaying = true);
+          _pushNowPlayingMetadata(force: true);
+        } else {
+          unawaited(_player.play());
+        }
+      case NowPlayingRemoteActionType.pause:
+        if (_isCasting) {
+          unawaited(_castChannel.pause());
+          setState(() => _castIsPlaying = false);
+          _pushNowPlayingMetadata(force: true);
+        } else {
+          unawaited(_player.pause());
+        }
+      case NowPlayingRemoteActionType.togglePlayPause:
+        _togglePlayPause();
+      case NowPlayingRemoteActionType.nextTrack:
+        _playNextEpisode();
+      case NowPlayingRemoteActionType.previousTrack:
+        _playPreviousEpisode();
+      case NowPlayingRemoteActionType.seek:
+        final positionMs = event.positionMs;
+        if (positionMs != null) {
+          if (_isCasting) {
+            unawaited(_castChannel.seek(positionMs));
+          } else {
+            unawaited(
+              _player
+                  .seek(Duration(milliseconds: positionMs))
+                  .then((_) => _pushNowPlayingMetadata(force: true)),
+            );
+          }
+        }
+    }
+  }
+
+  void _pushNowPlayingMetadata({required bool force}) {
+    if (_isDisposing || !mounted) return;
+    if (!force && (_nowPlayingCooldownTimer?.isActive ?? false)) {
+      return;
+    }
+    _nowPlayingCooldownTimer?.cancel();
+    _nowPlayingCooldownTimer = Timer(const Duration(seconds: 2), () {});
+
+    int positionMs = _player.state.position.inMilliseconds;
+    int durationMs = _player.state.duration.inMilliseconds;
+    bool isPlaying = _player.state.playing;
+    double rate = _player.state.rate;
+
+    if (_isCasting) {
+      final castState = ref.read(castControllerProvider);
+      if (castState.positionMs > 0) positionMs = castState.positionMs;
+      if (castState.durationMs > 0) durationMs = castState.durationMs;
+      isPlaying = _castIsPlaying;
+      rate = 1.0;
+    }
+
+    final canNext = _adjacentEpisode(offset: 1) != null;
+    final canPrevious = _adjacentEpisode(offset: -1) != null;
+    _lastNowPlayingCanNext = canNext;
+    _lastNowPlayingCanPrevious = canPrevious;
+
+    unawaited(
+      _nowPlayingChannel
+          .updateMetadata(
+            NowPlayingMetadata(
+              title: _displayTitle,
+              artist: widget.subjectName,
+              durationMs: durationMs,
+              positionMs: positionMs,
+              isPlaying: isPlaying,
+              rate: rate,
+              canNext: canNext,
+              canPrevious: canPrevious,
+            ),
+          )
+          .catchError((_) {}),
+    );
+  }
+
+  Future<void> _setMpvProperty(String key, String value) async {
+    try {
+      final dynamic platform = _player.platform;
+      await platform.setProperty(key, value);
+    } on Object {
+      // Best-effort on non-mpv or headless backends.
+    }
+  }
+
+  Future<void> _applyMpvVisualPreferences() async {
+    if (_isDisposing) return;
+    await Anime4kShaderManager.applySubtitleStyle(
+      _subtitleStyle,
+      _setMpvProperty,
+    );
+    await _anime4kShaderManager.applyToMpvPropertySetter(
+      _anime4kPreset,
+      _setMpvProperty,
+    );
+  }
+
+  Future<void> _handleSubtitleStyleChanged(
+    SubtitleStylePreferences next,
+  ) async {
+    if (mounted) {
+      setState(() {
+        _subtitleStyle = next;
+        _playbackStylesLoaded = true;
+      });
+    } else {
+      _subtitleStyle = next;
+      _playbackStylesLoaded = true;
+    }
+    await Anime4kShaderManager.applySubtitleStyle(next, _setMpvProperty);
+    final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
+    _playbackPrefs = prefs;
+    await prefs.setSubtitleStyle(next);
+  }
+
+  Future<void> _handleAnime4kPresetChanged(
+    Anime4kPreset next, {
+    bool showSnackBar = true,
+  }) async {
+    if (mounted) {
+      setState(() {
+        _anime4kPreset = next;
+        _playbackStylesLoaded = true;
+      });
+    } else {
+      _anime4kPreset = next;
+      _playbackStylesLoaded = true;
+    }
+    await _anime4kShaderManager.applyToMpvPropertySetter(next, _setMpvProperty);
+    final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
+    _playbackPrefs = prefs;
+    await prefs.setAnime4kPreset(next);
+    if (showSnackBar && mounted && !_isDisposing) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            behavior: SnackBarBehavior.floating,
+            margin: const EdgeInsets.fromLTRB(24, 0, 24, 88),
+            content: Text('Anime4K 超分：${next.label}'),
+            duration: const Duration(seconds: 2),
+          ),
+        );
+    }
   }
 
   Future<void> _safeSetSystemVolumeUi(bool visible) async {
@@ -471,6 +690,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (_isDisposing || !mounted) return;
     final duration = _player.state.duration;
     _checkAutoMarkForProgress(position.inMilliseconds, duration.inMilliseconds);
+    _pushNowPlayingMetadata(force: false);
   }
 
   void _checkAutoMarkForProgress(int positionMs, int durationMs) {
@@ -842,6 +1062,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _subDelaySeconds = 0.0;
       if (closeDrawer) _drawerOpen = false;
     });
+    _pushNowPlayingMetadata(force: true);
     unawaited(_syncEpisodeHistory(episode: next, positionMs: 0, durationMs: 0));
   }
 
@@ -916,12 +1137,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       case LogicalKeyboardKey.keyF:
         unawaited(_toggleFullscreen());
         return KeyEventResult.handled;
+      case LogicalKeyboardKey.keyP:
+        if (_desktopWindowChannel.isSupported && !_isCasting) {
+          unawaited(_toggleMiniPlayer());
+          return KeyEventResult.handled;
+        }
+        return KeyEventResult.ignored;
       case LogicalKeyboardKey.keyE:
         _toggleDrawer();
         return KeyEventResult.handled;
       case LogicalKeyboardKey.escape:
         if (_drawerOpen) {
           setState(() => _drawerOpen = false);
+          return KeyEventResult.handled;
+        }
+        if (_isMiniPlayer) {
+          unawaited(_exitMiniPlayerIfNeeded());
           return KeyEventResult.handled;
         }
         if (_isFullscreen) {
@@ -941,6 +1172,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _toggleFullscreen() async {
     if (!mounted) return;
+    if (!_isFullscreen && _isMiniPlayer) {
+      await _exitMiniPlayerIfNeeded();
+      if (!mounted) return;
+    }
     final next = !_isFullscreen;
     setState(() => _isFullscreen = next);
     try {
@@ -973,6 +1208,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
     } on Object {
       // Ignore native window errors in headless test environments.
+    }
+  }
+
+  Future<void> _toggleMiniPlayer() async {
+    if (!mounted || !_desktopWindowChannel.isSupported) return;
+    if (_isMiniPlayer) {
+      await _exitMiniPlayerIfNeeded();
+      return;
+    }
+    if (_isCasting) return;
+    if (_drawerOpen) {
+      setState(() => _drawerOpen = false);
+    }
+    if (_isFullscreen) {
+      await _toggleFullscreen();
+      if (!mounted) return;
+    }
+    setState(() => _isMiniPlayer = true);
+    unawaited(_castChannel.setButtonVisible(false).catchError((_) {}));
+    try {
+      await _desktopWindowChannel.enterMiniPlayer();
+    } on Object {
+      // Ignore native window errors in headless test environments.
+    }
+  }
+
+  Future<void> _exitMiniPlayerIfNeeded() async {
+    if (!_isMiniPlayer) return;
+    if (mounted) {
+      setState(() => _isMiniPlayer = false);
+      _scheduleHideControls();
+    } else {
+      _isMiniPlayer = false;
+    }
+    try {
+      await _desktopWindowChannel.exitMiniPlayer();
+    } on Object {
+      // Ignore native window errors in headless test environments.
+    }
+  }
+
+  Future<void> _closePlayerFromMiniPlayer() async {
+    await _exitMiniPlayerIfNeeded();
+    if (!mounted) return;
+    final navigator = Navigator.of(context);
+    if (navigator.canPop()) {
+      navigator.pop();
     }
   }
 
@@ -1108,7 +1390,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     unawaited(_errorSubscription?.cancel());
     unawaited(_playingSubscription?.cancel());
     unawaited(_positionSubscription?.cancel());
+    unawaited(_durationSubscription?.cancel());
+    unawaited(_rateSubscription?.cancel());
+    unawaited(_nowPlayingSubscription?.cancel());
     _savePositionTimer?.cancel();
+    _nowPlayingCooldownTimer?.cancel();
     _hideControlsTimer?.cancel();
     _bufferTimeoutTimer?.cancel();
     _btStatsTimer?.cancel();
@@ -1118,6 +1404,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _screenshotFlashTimer?.cancel();
     unawaited(_wakelockService.disable());
     unawaited(_safeSetSystemVolumeUi(true));
+    unawaited(_desktopWindowChannel.exitMiniPlayer().catchError((_) {}));
+    unawaited(_nowPlayingChannel.clear().catchError((_) {}));
     if (!isDesktopPlatform()) {
       unawaited(
         ScreenBrightness().resetApplicationScreenBrightness().catchError(
@@ -1379,12 +1667,20 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _initialSpeedLoaded = true;
       if (mounted) setState(() {});
     }
+    if (!_playbackStylesLoaded) {
+      _subtitleStyle = prefs.getSubtitleStyle();
+      _anime4kPreset = prefs.getAnime4kPreset();
+      _playbackStylesLoaded = true;
+      if (mounted) setState(() {});
+    }
+    await _applyMpvVisualPreferences();
     final activeRate = _isTempFastForward
         ? _temporaryFastForwardRate
         : _currentSpeed;
     await _player.setRate(activeRate);
     await _maybeResumePosition();
     await _syncEpisodeHistory(episode: _currentEpisode);
+    _pushNowPlayingMetadata(force: true);
     if (mounted) _hasAdvancedToNextEpisode = false;
   }
 
@@ -1442,6 +1738,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _showLineSwitchSheet() {
     final candidates = _candidates;
     if (candidates == null) return;
+    _hideControlsTimer?.cancel();
     setState(() => _modalSheetOpen = true);
     showModalBottomSheet<void>(
       context: context,
@@ -1456,11 +1753,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         },
       ),
     ).whenComplete(() {
-      if (mounted) setState(() => _modalSheetOpen = false);
+      if (mounted) {
+        setState(() => _modalSheetOpen = false);
+        _scheduleHideControls();
+      }
     });
   }
 
   void _showTrackSwitchSheet() {
+    _hideControlsTimer?.cancel();
     setState(() => _modalSheetOpen = true);
     showModalBottomSheet<void>(
       context: context,
@@ -1471,9 +1772,97 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         initialSubDelay: _subDelaySeconds,
         onSubDelayChanged: (next) => _subDelaySeconds = next,
         pickSubtitleFile: widget.debugSubtitleFilePicker,
+        subtitleStyle: _subtitleStyle,
+        onSubtitleStyleChanged: (next) =>
+            unawaited(_handleSubtitleStyleChanged(next)),
+        anime4kPreset: _anime4kPreset,
+        onAnime4kPresetChanged: (next) =>
+            unawaited(_handleAnime4kPresetChanged(next)),
       ),
     ).whenComplete(() {
-      if (mounted) setState(() => _modalSheetOpen = false);
+      if (mounted) {
+        setState(() => _modalSheetOpen = false);
+        _scheduleHideControls();
+      }
+    });
+  }
+
+  void _showAnime4kSheet() {
+    _hideControlsTimer?.cancel();
+    setState(() => _modalSheetOpen = true);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: const Color(0xFF1C1C1E),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  const Icon(
+                    Icons.auto_awesome_rounded,
+                    color: Colors.white,
+                    size: 20,
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'Anime4K 实时超分画质',
+                    style: Theme.of(sheetContext).textTheme.titleMedium
+                        ?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w600,
+                        ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              for (final preset in Anime4kPreset.values)
+                ListTile(
+                  key: Key('anime4k-sheet-option-${preset.name}'),
+                  dense: true,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  selected: preset == _anime4kPreset,
+                  selectedTileColor: Colors.white.withValues(alpha: 0.08),
+                  title: Text(
+                    preset.label,
+                    style: TextStyle(
+                      color: preset == _anime4kPreset
+                          ? Theme.of(sheetContext).colorScheme.primary
+                          : Colors.white,
+                      fontWeight: preset == _anime4kPreset
+                          ? FontWeight.w600
+                          : FontWeight.w400,
+                    ),
+                  ),
+                  subtitle: Text(
+                    preset.description,
+                    style: const TextStyle(color: Colors.white60, fontSize: 12),
+                  ),
+                  trailing: preset == _anime4kPreset
+                      ? Icon(
+                          Icons.check_rounded,
+                          color: Theme.of(sheetContext).colorScheme.primary,
+                        )
+                      : null,
+                  onTap: () {
+                    Navigator.of(sheetContext).pop();
+                    unawaited(_handleAnime4kPresetChanged(preset));
+                  },
+                ),
+            ],
+          ),
+        ),
+      ),
+    ).whenComplete(() {
+      if (mounted) {
+        setState(() => _modalSheetOpen = false);
+        _scheduleHideControls();
+      }
     });
   }
 
@@ -1595,6 +1984,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
       if (next.status == CastStatus.casting &&
           previous?.status != CastStatus.casting) {
+        if (_isMiniPlayer) {
+          unawaited(_exitMiniPlayerIfNeeded());
+        }
         _hideControlsTimer?.cancel();
         _syncWakelock(isPlaying: false);
         unawaited(_player.pause());
@@ -1661,17 +2053,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             preferredIndex: _candidateIndex,
             lanProxyAvailable: !_lanProxyUnavailable,
           );
+    final desktopWindowChannel = ref.watch(desktopWindowChannelProvider);
+    final miniPlayerSupported =
+        desktopWindowChannel.isSupported &&
+        castState.status != CastStatus.casting;
     final overlaySuppressed = _drawerOpen || _modalSheetOpen;
     final topBarVisible =
-        _controlsVisible ||
-        castState.isRoutePickerOpen ||
-        castState.status == CastStatus.casting;
+        !_isMiniPlayer &&
+        (_controlsVisible ||
+            castState.isRoutePickerOpen ||
+            castState.status == CastStatus.casting);
     final castButtonVisible =
+        !_isMiniPlayer &&
         topBarVisible &&
         !overlaySuppressed &&
         (castableCandidate != null || castState.status == CastStatus.casting);
     final showUnsupportedCastHint =
         Platform.isMacOS &&
+        !_isMiniPlayer &&
         !overlaySuppressed &&
         _candidates != null &&
         _candidates!.isNotEmpty &&
@@ -1709,6 +2108,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     );
     final hasPrevEpisode = _adjacentEpisode(offset: -1) != null;
     final hasNextEpisode = _adjacentEpisode(offset: 1) != null;
+    if (_lastNowPlayingCanNext != hasNextEpisode ||
+        _lastNowPlayingCanPrevious != hasPrevEpisode) {
+      _lastNowPlayingCanNext = hasNextEpisode;
+      _lastNowPlayingCanPrevious = hasPrevEpisode;
+      Future.microtask(() => _pushNowPlayingMetadata(force: true));
+    }
 
     final preferredDownloadSource = mergedEpisodes == null
         ? null
@@ -1734,11 +2139,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return Theme(
       data: AppTheme.dark(),
       child: PopScope(
-        canPop: !_isFullscreen && !_drawerOpen,
+        canPop: !_isFullscreen && !_drawerOpen && !_isMiniPlayer,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
           if (_drawerOpen) {
             setState(() => _drawerOpen = false);
+            return;
+          }
+          if (_isMiniPlayer) {
+            unawaited(_exitMiniPlayerIfNeeded());
             return;
           }
           if (_isFullscreen) {
@@ -1750,7 +2159,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           body: SafeArea(
             child: MouseRegion(
               key: const Key('player-mouse-region'),
-              cursor: (_controlsVisible || _drawerOpen)
+              cursor: (_isMiniPlayer || _controlsVisible || _drawerOpen)
                   ? SystemMouseCursors.basic
                   : SystemMouseCursors.none,
               onHover: _handleMouseHover,
@@ -1972,7 +2381,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               : null,
                         ),
                       ),
-                    if (_controlsVisible &&
+                    if (!_isMiniPlayer &&
+                        _controlsVisible &&
                         castState.status != CastStatus.casting)
                       Positioned(
                         left: 0,
@@ -2116,6 +2526,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                           ? _showLineSwitchSheet
                                           : null,
                                       onDrawerToggle: _toggleDrawer,
+                                      onToggleMiniPlayer: miniPlayerSupported
+                                          ? _toggleMiniPlayer
+                                          : null,
+                                      isMiniPlayer: _isMiniPlayer,
+                                      anime4kPreset: _anime4kPreset,
+                                      onAnime4kTap: _showAnime4kSheet,
                                       onFullscreenToggle: _toggleFullscreen,
                                       isFullscreen: _isFullscreen,
                                       onMoreMenuVisibilityChanged: (open) {
@@ -2127,6 +2543,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                           _scheduleHideControls();
                                         }
                                       },
+                                    );
+                                  },
+                                );
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                    if (_isMiniPlayer)
+                      Positioned.fill(
+                        child: StreamBuilder<bool>(
+                          stream: _player.stream.playing,
+                          initialData: _player.state.playing,
+                          builder: (context, playingSnapshot) {
+                            return StreamBuilder<Duration>(
+                              stream: _player.stream.position,
+                              initialData: _player.state.position,
+                              builder: (context, positionSnapshot) {
+                                return StreamBuilder<Duration>(
+                                  stream: _player.stream.duration,
+                                  initialData: _player.state.duration,
+                                  builder: (context, durationSnapshot) {
+                                    return MiniPlayerOverlay(
+                                      title: _displayTitle,
+                                      isPlaying: playingSnapshot.data ?? false,
+                                      position:
+                                          positionSnapshot.data ??
+                                          Duration.zero,
+                                      duration:
+                                          durationSnapshot.data ??
+                                          Duration.zero,
+                                      onTogglePlayPause: _togglePlayPause,
+                                      onNextEpisode: hasNextEpisode
+                                          ? _playNextEpisode
+                                          : null,
+                                      onExitMiniPlayer: _toggleMiniPlayer,
+                                      onClosePlayer: _closePlayerFromMiniPlayer,
+                                      onDragStart: () => unawaited(
+                                        _desktopWindowChannel.startWindowDrag(),
+                                      ),
                                     );
                                   },
                                 );
