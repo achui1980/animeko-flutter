@@ -46,6 +46,20 @@ const List<PlaybackPreferenceOption<String>> kPreferredCodecOptions = [
   PlaybackPreferenceOption(value: 'hevc', label: 'HEVC (H.265 高画质)'),
 ];
 
+final List<PlaybackPreferenceOption<Anime4kPreset>> kAnime4kPresetOptions = [
+  for (final preset in Anime4kPreset.values)
+    PlaybackPreferenceOption(
+      value: preset,
+      label: preset.label,
+      subtitle: preset.description,
+    ),
+];
+
+String formatSubtitleStyleSummary(SubtitleStylePreferences style) {
+  final assSuffix = style.overrideAss ? ' · 覆盖 ASS' : '';
+  return '字号 ${style.fontSize} · 描边 ${style.borderSize.toStringAsFixed(1)} · 位置 ${style.verticalPosition}%$assSuffix';
+}
+
 String formatPlaybackSpeedLabel(double speed) {
   for (final option in kPlaybackSpeedOptions) {
     if ((option.value - speed).abs() < 0.001) {
@@ -216,6 +230,27 @@ class _PlaybackPreferencesSectionState
     if (mounted) setState(() {});
   }
 
+  Future<void> _selectAnime4kPreset(PlaybackPreferencesStorage storage) async {
+    final chosen = await PlaybackPreferencesSheet.show<Anime4kPreset>(
+      context,
+      title: 'Anime4K 实时超分默认档位',
+      options: kAnime4kPresetOptions,
+      selectedValue: storage.getAnime4kPreset(),
+    );
+    if (chosen == null) return;
+    await storage.setAnime4kPreset(chosen);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _resetSubtitleStyle(PlaybackPreferencesStorage storage) async {
+    await storage.setSubtitleStyle(SubtitleStylePreferences.defaults);
+    if (!mounted) return;
+    setState(() {});
+    ScaffoldMessenger.maybeOf(
+      context,
+    )?.showSnackBar(const SnackBar(content: Text('已恢复默认字幕样式')));
+  }
+
   @override
   Widget build(BuildContext context) {
     final storage = ref.watch(playbackPreferencesStorageProvider).value;
@@ -232,6 +267,9 @@ class _PlaybackPreferencesSectionState
     final codecLabel = formatPreferredCodecLabel(
       storage?.preferredCodec ?? 'any',
     );
+    final anime4kPreset = storage?.getAnime4kPreset() ?? Anime4kPreset.off;
+    final subtitleStyle =
+        storage?.getSubtitleStyle() ?? SubtitleStylePreferences.defaults;
 
     return SettingsSplitGroup(
       title: '播放与片源偏好',
@@ -281,6 +319,20 @@ class _PlaybackPreferencesSectionState
           subtitle: Text(codecLabel),
           trailing: const Icon(Icons.chevron_right),
           onTap: storage != null ? () => _selectCodec(storage) : null,
+        ),
+        ListTile(
+          key: const Key('settings-anime4k-tile'),
+          title: const Text('Anime4K 实时超分默认档位'),
+          subtitle: Text(anime4kPreset.label),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: storage != null ? () => _selectAnime4kPreset(storage) : null,
+        ),
+        ListTile(
+          key: const Key('settings-subtitle-style-tile'),
+          title: const Text('恢复默认字幕样式'),
+          subtitle: Text(formatSubtitleStyleSummary(subtitleStyle)),
+          trailing: const Icon(Icons.restore),
+          onTap: storage != null ? () => _resetSubtitleStyle(storage) : null,
         ),
       ],
     );

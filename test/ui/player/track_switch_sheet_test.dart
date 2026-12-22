@@ -1,3 +1,4 @@
+import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/ui/player/track_switch_sheet.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
@@ -149,4 +150,135 @@ void main() {
     await tester.pump();
     expect(player.state.track.audio, audioChs);
   });
+
+  testWidgets(
+    'omits subtitle style and Anime4K sections when optional callbacks are not provided',
+    (tester) async {
+      await tester.pumpWidget(wrap(TrackSwitchSheet(player: player)));
+
+      expect(find.byKey(const Key('subtitle-style-section')), findsNothing);
+      expect(find.byKey(const Key('player-anime4k-selector')), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'renders subtitle style controls, updates mpv properties live, and resets to defaults',
+    (tester) async {
+      tester.view.physicalSize = const Size(1200, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      SubtitleStylePreferences latestStyle = SubtitleStylePreferences.defaults;
+
+      await tester.pumpWidget(
+        wrap(
+          TrackSwitchSheet(
+            player: player,
+            subtitleStyle: latestStyle,
+            onSubtitleStyleChanged: (next) => latestStyle = next,
+          ),
+        ),
+      );
+
+      expect(find.byKey(const Key('subtitle-style-section')), findsOneWidget);
+
+      // Adjust font size slider.
+      final fontSlider = tester.widget<Slider>(
+        find.byKey(const Key('subtitle-font-size-slider')),
+      );
+      fontSlider.onChanged!(60);
+      await tester.pump();
+      expect(latestStyle.fontSize, 60);
+      expect(fakePlatform.properties['sub-font-size'], '60');
+
+      // Adjust vertical position slider.
+      final posSlider = tester.widget<Slider>(
+        find.byKey(const Key('subtitle-pos-slider')),
+      );
+      posSlider.onChanged!(88);
+      await tester.pump();
+      expect(latestStyle.verticalPosition, 88);
+      expect(fakePlatform.properties['sub-pos'], '88');
+
+      // Adjust border thickness slider.
+      final borderSlider = tester.widget<Slider>(
+        find.byKey(const Key('subtitle-border-slider')),
+      );
+      borderSlider.onChanged!(4.0);
+      await tester.pump();
+      expect(latestStyle.borderSize, 4.0);
+      expect(fakePlatform.properties['sub-border-size'], '4.0');
+
+      // Adjust background opacity slider.
+      final bgSlider = tester.widget<Slider>(
+        find.byKey(const Key('subtitle-bg-opacity-slider')),
+      );
+      bgSlider.onChanged!(0.5);
+      await tester.pump();
+      expect(latestStyle.backgroundOpacity, closeTo(0.5, 0.01));
+      expect(fakePlatform.properties['sub-back-color'], '#80000000');
+
+      // Select Warm Yellow color swatch.
+      final warmYellowFinder = find.byKey(
+        const Key('subtitle-color-0xFFFFE066'),
+      );
+      await tester.ensureVisible(warmYellowFinder);
+      await tester.tap(warmYellowFinder);
+      await tester.pump();
+      expect(latestStyle.colorArgb, SubtitleStylePreferences.warmYellowArgb);
+      expect(fakePlatform.properties['sub-color'], '#FFFFE066');
+
+      // Toggle override ASS switch.
+      final assSwitchFinder = find.byKey(
+        const Key('subtitle-override-ass-switch'),
+      );
+      await tester.ensureVisible(assSwitchFinder);
+      await tester.tap(assSwitchFinder);
+      await tester.pump();
+      expect(latestStyle.overrideAss, isTrue);
+      expect(fakePlatform.properties['sub-ass-override'], 'force');
+
+      // Reset button restores defaults.
+      final resetFinder = find.byKey(const Key('subtitle-style-reset-button'));
+      await tester.ensureVisible(resetFinder);
+      await tester.tap(resetFinder);
+      await tester.pump();
+      expect(latestStyle, SubtitleStylePreferences.defaults);
+      expect(fakePlatform.properties['sub-font-size'], '48');
+      expect(fakePlatform.properties['sub-color'], '#FFFFFFFF');
+      expect(fakePlatform.properties['sub-ass-override'], 'yes');
+    },
+  );
+
+  testWidgets(
+    'renders Anime4K selector in TrackSwitchSheet and emits preset changes',
+    (tester) async {
+      Anime4kPreset selected = Anime4kPreset.off;
+
+      await tester.pumpWidget(
+        wrap(
+          TrackSwitchSheet(
+            player: player,
+            anime4kPreset: selected,
+            onAnime4kPresetChanged: (preset) => selected = preset,
+          ),
+        ),
+      );
+
+      final selectorFinder = find.byKey(const Key('player-anime4k-selector'));
+      await tester.scrollUntilVisible(selectorFinder, 120);
+      expect(selectorFinder, findsOneWidget);
+
+      await tester.tap(find.text('均衡'));
+      await tester.pump();
+      expect(selected, Anime4kPreset.balanced);
+
+      await tester.tap(find.text('高画质'));
+      await tester.pump();
+      expect(selected, Anime4kPreset.hq);
+    },
+  );
 }
