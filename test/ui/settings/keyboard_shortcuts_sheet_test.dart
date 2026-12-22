@@ -24,6 +24,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('键盘快捷键一览'), findsOneWidget);
+    expect(
+      kPlayerKeyboardShortcuts.any(
+        (item) => item.keys.contains('P') && item.action == '切换小窗置顶',
+      ),
+      isTrue,
+    );
     for (final entry in kPlayerKeyboardShortcuts) {
       await tester.ensureVisible(find.text(entry.action, skipOffstage: false));
       await tester.pump();

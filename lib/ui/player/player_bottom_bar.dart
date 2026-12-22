@@ -3,9 +3,10 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../data/settings/playback_preferences_storage.dart';
 import '../download/download_badge_button.dart';
 
-enum _MoreMenuAction { screenshot, videoFit, download }
+enum _MoreMenuAction { screenshot, videoFit, anime4k, download }
 
 /// Custom bottom bar for [PlayerScreen], organized into clear visual zones:
 /// - Left: core transport (`上一集`, prominent `播放/暂停`, `下一集`, `音量`, `+85s`)
@@ -44,6 +45,10 @@ class PlayerBottomBar extends StatefulWidget {
     required this.onDrawerToggle,
     required this.onFullscreenToggle,
     required this.isFullscreen,
+    this.onToggleMiniPlayer,
+    this.isMiniPlayer = false,
+    this.anime4kPreset = Anime4kPreset.off,
+    this.onAnime4kTap,
     this.onMoreMenuVisibilityChanged,
   });
 
@@ -74,6 +79,10 @@ class PlayerBottomBar extends StatefulWidget {
   final VoidCallback onDrawerToggle;
   final VoidCallback onFullscreenToggle;
   final bool isFullscreen;
+  final VoidCallback? onToggleMiniPlayer;
+  final bool isMiniPlayer;
+  final Anime4kPreset anime4kPreset;
+  final VoidCallback? onAnime4kTap;
   final ValueChanged<bool>? onMoreMenuVisibilityChanged;
 
   static String fitLabel(BoxFit fit) => switch (fit) {
@@ -352,6 +361,8 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
             widget.onScreenshot?.call();
           case _MoreMenuAction.videoFit:
             widget.onVideoFitToggle?.call();
+          case _MoreMenuAction.anime4k:
+            widget.onAnime4kTap?.call();
           case _MoreMenuAction.download:
             widget.onDownloadTap();
         }
@@ -384,6 +395,60 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                   style: const TextStyle(color: Colors.white60, fontSize: 12),
                 ),
               ],
+            ),
+          ),
+        if (widget.onAnime4kTap != null)
+          PopupMenuItem<_MoreMenuAction>(
+            key: const Key('more-action-anime4k'),
+            value: _MoreMenuAction.anime4k,
+            child: Builder(
+              builder: (context) {
+                final active = widget.anime4kPreset != Anime4kPreset.off;
+                final colorScheme = Theme.of(context).colorScheme;
+                return Row(
+                  children: [
+                    Icon(
+                      Icons.auto_awesome_rounded,
+                      size: 18,
+                      color: active ? colorScheme.primary : null,
+                    ),
+                    const SizedBox(width: 10),
+                    const Text('Anime4K 超分'),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: active
+                              ? BoxDecoration(
+                                  color: colorScheme.primaryContainer,
+                                  borderRadius: BorderRadius.circular(6),
+                                )
+                              : null,
+                          child: Text(
+                            widget.anime4kPreset.label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: active
+                                  ? colorScheme.onPrimaryContainer
+                                  : colorScheme.onSurfaceVariant,
+                              fontSize: 12,
+                              fontWeight: active
+                                  ? FontWeight.w600
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
             ),
           ),
         PopupMenuItem<_MoreMenuAction>(
@@ -624,6 +689,20 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
               const SizedBox(width: 8),
               _buildMoreMenuButton(),
               const SizedBox(width: 4),
+              if (widget.onToggleMiniPlayer != null) ...[
+                IconButton(
+                  key: const Key('mini-player-button'),
+                  icon: Icon(
+                    Icons.picture_in_picture_alt_rounded,
+                    color: widget.isMiniPlayer
+                        ? Theme.of(context).colorScheme.primary
+                        : null,
+                  ),
+                  tooltip: '小窗置顶 (P)',
+                  onPressed: widget.onToggleMiniPlayer,
+                ),
+                const SizedBox(width: 2),
+              ],
               IconButton(
                 key: const Key('fullscreen-button'),
                 icon: Icon(

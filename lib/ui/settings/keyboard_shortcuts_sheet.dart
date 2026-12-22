@@ -29,6 +29,7 @@ const List<KeyboardShortcutItem> kPlayerKeyboardShortcuts = [
   KeyboardShortcutItem(keys: ['[', ']'], action: '上一集 / 下一集'),
   KeyboardShortcutItem(keys: ['S'], action: '跳过片头'),
   KeyboardShortcutItem(keys: ['F'], action: '切换全屏'),
+  KeyboardShortcutItem(keys: ['P'], action: '切换小窗置顶'),
   KeyboardShortcutItem(keys: ['E'], action: '打开 / 关闭选集抽屉'),
   KeyboardShortcutItem(keys: ['Esc'], action: '退出全屏 / 关闭抽屉'),
 ];
