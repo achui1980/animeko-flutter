@@ -248,6 +248,45 @@ jobs:
           distribution: 'zulu'
           java-version: '17'
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-provider: basic
+
+      - name: Configure Maven Central CDN mirrors for Gradle
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cat <<'EOF' > "$HOME/.gradle/init.d/ci-mirrors.init.gradle.kts"
+          val gcsMavenCentral = "https://maven-central.storage-download.googleapis.com/maven2/"
+          val sonatypeCdn = "https://repo1.maven.org/maven2/"
+
+          beforeSettings {
+              pluginManagement.repositories {
+                  google()
+                  maven {
+                      name = "MavenCentralGCS"
+                      url = uri(gcsMavenCentral)
+                  }
+                  maven {
+                      name = "MavenCentralCDN"
+                      url = uri(sonatypeCdn)
+                  }
+                  gradlePluginPortal()
+              }
+              dependencyResolutionManagement.repositories {
+                  google()
+                  maven {
+                      name = "MavenCentralGCS"
+                      url = uri(gcsMavenCentral)
+                  }
+                  maven {
+                      name = "MavenCentralCDN"
+                      url = uri(sonatypeCdn)
+                  }
+              }
+          }
+          EOF
+
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -277,9 +316,20 @@ jobs:
         # 按架构拆分产出独立 APK，用户只需下载自己手机对应的那一份。
         # 排除 x86_64：真实 Android 手机几乎不用这个架构（主要是模拟器/极少数 x86 平板）。
         run: |
-          flutter build apk --release --split-per-abi \
-            --target-platform android-arm,android-arm64 \
-            --build-name=${{ steps.version.outputs.version }}
+          for attempt in 1 2 3; do
+            if flutter build apk --release --split-per-abi \
+              --target-platform android-arm,android-arm64 \
+              --build-name=${{ steps.version.outputs.version }}; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Android APK build failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep_sec=$((attempt * 15))
+            echo "Build attempt ${attempt} failed; retrying in ${sleep_sec}s..."
+            sleep "$sleep_sec"
+          done
 
       - name: Rename APK
         run: |
