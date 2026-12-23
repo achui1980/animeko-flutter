@@ -70,7 +70,7 @@ class EpisodeSkipController extends _$EpisodeSkipController {
         _fallbackOpSpanSec = spanSec;
         final prefs = _prefs;
         if (prefs != null && subjectId > 0) {
-          unawaited(prefs.setSubjectOpSpanSec(subjectId, spanSec));
+          prefs.setSubjectOpSpanSec(subjectId, spanSec).ignore();
         }
         nextPlan = SkipSegmentResolver.resolve(
           chapters: _chapters,
@@ -121,19 +121,24 @@ class EpisodeSkipController extends _$EpisodeSkipController {
 
       if (malId == null || !ref.mounted) return;
 
-      var intervals = await cache.readSkipIntervals(malId, episodeNumber);
+      final cachedIntervals = await cache.readSkipIntervals(
+        malId,
+        episodeNumber,
+      );
       if (!ref.mounted) return;
-      if (intervals == null) {
-        intervals = await ref
+      if (cachedIntervals != null) {
+        _cloudIntervals = cachedIntervals;
+        _rebuildPlan();
+      } else {
+        final fetchedIntervals = await ref
             .read(aniskipApiProvider)
             .fetchSkipIntervals(malId: malId, episodeNumber: episodeNumber);
         if (!ref.mounted) return;
-        await cache.saveSkipIntervals(malId, episodeNumber, intervals);
+        _cloudIntervals = fetchedIntervals;
+        _rebuildPlan();
+        await cache.saveSkipIntervals(malId, episodeNumber, fetchedIntervals);
+        if (!ref.mounted) return;
       }
-
-      if (!ref.mounted) return;
-      _cloudIntervals = intervals;
-      _rebuildPlan();
     } catch (_) {
       // Fail open silently: L1 mpv chapters and L3 manual +85s continue working.
     }

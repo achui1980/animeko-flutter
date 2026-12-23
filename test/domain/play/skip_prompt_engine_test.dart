@@ -538,4 +538,60 @@ void main() {
       expect(bannerA.hashCode, equals(bannerB.hashCode));
     },
   );
+
+  test(
+    'suppresses auto-skip when onUserSeek lands in OP head window before plan segments arrive, and expireUndoBanner clears undo state without ticks',
+    () {
+      var clock = DateTime.utc(2026, 12, 23, 12, 0, 0);
+      final engine = SkipPromptEngine(now: () => clock);
+
+      // Programmatic resume seek to 32s occurs while plan is still empty.
+      engine.onUserSeek(const Duration(seconds: 32));
+      final tickBeforePlan = engine.onPositionTick(
+        position: const Duration(seconds: 32),
+        duration: Duration.zero,
+        plan: const EpisodeSkipPlan(),
+        autoSkipOp: true,
+        autoSkipEd: false,
+        autoPlayNext: true,
+        hasNextEpisode: true,
+        isCasting: false,
+        controlsVisible: false,
+      );
+      expect(tickBeforePlan.immediateCommand, isNull);
+
+      // Chapters/Aniskip resolve 300ms later while position is 32.3s (inside [30s, 34s]).
+      final tickAfterPlan = engine.onPositionTick(
+        position: const Duration(seconds: 32, milliseconds: 300),
+        duration: fullDuration,
+        plan: plan,
+        autoSkipOp: true,
+        autoSkipEd: false,
+        autoPlayNext: true,
+        hasNextEpisode: true,
+        isCasting: false,
+        controlsVisible: false,
+      );
+      expect(tickAfterPlan.immediateCommand, isNull);
+      expect(tickAfterPlan.prompt?.isVisible, isTrue);
+
+      // Trigger an auto-skip on a fresh reset and verify expireUndoBanner clears undo immediately.
+      engine.reset();
+      final autoOut = engine.onPositionTick(
+        position: const Duration(seconds: 30),
+        duration: fullDuration,
+        plan: plan,
+        autoSkipOp: true,
+        autoSkipEd: false,
+        autoPlayNext: true,
+        hasNextEpisode: true,
+        isCasting: false,
+        controlsVisible: false,
+      );
+      expect(autoOut.undoBanner, isNotNull);
+
+      engine.expireUndoBanner(autoOut.undoBanner);
+      expect(engine.undo(), isNull);
+    },
+  );
 }

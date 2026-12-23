@@ -241,6 +241,44 @@ void main() {
     },
   );
 
+  test(
+    'throws StateError when HTTP 200 GraphQL payload contains errors without media list',
+    () async {
+      final dio = Dio()
+        ..httpClientAdapter = _StubAdapter((_) {
+          return _jsonBody({
+            'errors': [
+              {'message': 'Too Many Requests.'},
+            ],
+            'data': null,
+          });
+        });
+
+      final mapper = AniListMalMapper(dio: dio);
+      const subject = SubjectDetail(
+        id: 400602,
+        name: '葬送のフリーレン',
+        nameCn: '葬送的芙莉莲',
+        summary: '',
+        airDate: '2023-09-29',
+        tags: [],
+        selfRating: SelfRating(score: 0, tags: [], isPrivate: false),
+        platform: 'TV',
+      );
+
+      await expectLater(
+        mapper.resolveMalId(subject),
+        throwsA(
+          isA<StateError>().having(
+            (e) => e.message,
+            'message',
+            contains('AniList GraphQL returned errors'),
+          ),
+        ),
+      );
+    },
+  );
+
   test('aniListMalMapperProvider constructs an AniListMalMapper', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);

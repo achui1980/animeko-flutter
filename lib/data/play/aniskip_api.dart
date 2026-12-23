@@ -64,7 +64,14 @@ class AniskipApi {
         if (intervalMap is! Map) continue;
         final startSec = (intervalMap['startTime'] as num?)?.toDouble();
         final endSec = (intervalMap['endTime'] as num?)?.toDouble();
-        if (startSec == null || endSec == null || endSec <= startSec) continue;
+        if (startSec == null ||
+            endSec == null ||
+            !startSec.isFinite ||
+            !endSec.isFinite ||
+            startSec < 0 ||
+            endSec <= startSec) {
+          continue;
+        }
 
         final skipType = (raw['skipType'] as String?)?.toLowerCase() ?? '';
         final kind = switch (skipType) {
@@ -75,13 +82,21 @@ class AniskipApi {
         };
         if (kind == null) continue;
 
+        final rawEpisodeLength = (raw['episodeLength'] as num?)?.toDouble();
+        final episodeLengthSec =
+            rawEpisodeLength != null &&
+                rawEpisodeLength.isFinite &&
+                rawEpisodeLength > 0
+            ? rawEpisodeLength
+            : 0.0;
+
         intervals.add(
           CloudSkipInterval(
             id: (raw['skipId'] as String?) ?? '',
             kind: kind,
             start: Duration(milliseconds: (startSec * 1000).round()),
             end: Duration(milliseconds: (endSec * 1000).round()),
-            episodeLengthSec: (raw['episodeLength'] as num?)?.toDouble() ?? 0.0,
+            episodeLengthSec: episodeLengthSec,
           ),
         );
       }

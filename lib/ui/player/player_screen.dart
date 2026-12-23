@@ -140,6 +140,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   List<MediaPlaybackSource>? _candidates;
   int _candidateIndex = 0;
+  bool _isOpeningCandidate = false;
+  int _openCandidateGeneration = 0;
   bool _isSwitchingCandidate = false;
   String? _openingOrOpenedPositionKey;
 
@@ -215,6 +217,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final SkipPromptEngine _skipPromptEngine = SkipPromptEngine();
   ActiveSkipPrompt? _activeSkipPrompt;
   UndoSkipBanner? _undoSkipBanner;
+  Timer? _undoExpiryTimer;
   ({MergedEpisode originEpisode, UndoSkipBanner banner})? _crossEpisodeUndo;
   ({String positionKey, Duration targetPosition, String dismissedSegmentId})?
   _pendingUndoRestore;
@@ -831,11 +834,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     _evaluateSkipTick(position: position, duration: duration);
   }
 
+  void _updateUndoSkipBanner(UndoSkipBanner? next) {
+    final previous = _undoSkipBanner;
+    _undoSkipBanner = next;
+    if (next == null) {
+      _undoExpiryTimer?.cancel();
+      _undoExpiryTimer = null;
+      return;
+    }
+    if (previous != null &&
+        previous.expiresAt == next.expiresAt &&
+        (_undoExpiryTimer?.isActive ?? false)) {
+      return;
+    }
+    _undoExpiryTimer?.cancel();
+    final remaining = next.expiresAt.difference(DateTime.now());
+    final delay = remaining.isNegative ? Duration.zero : remaining;
+    _undoExpiryTimer = Timer(delay, () {
+      _undoExpiryTimer = null;
+      if (_isDisposing || !mounted) return;
+      final now = DateTime.now();
+      if (_crossEpisodeUndo != null &&
+          (_crossEpisodeUndo!.banner == next ||
+              !now.isBefore(_crossEpisodeUndo!.banner.expiresAt))) {
+        _crossEpisodeUndo = null;
+      }
+      _skipPromptEngine.expireUndoBanner(next);
+      if (_undoSkipBanner == next ||
+          (_undoSkipBanner != null &&
+              !now.isBefore(_undoSkipBanner!.expiresAt))) {
+        setState(() {
+          _undoSkipBanner = null;
+        });
+      }
+    });
+  }
+
   void _evaluateSkipTick({
     required Duration position,
     required Duration duration,
   }) {
-    if (_isDisposing || !mounted) return;
+    if (_isDisposing ||
+        !mounted ||
+        _isOpeningCandidate ||
+        _isSwitchingCandidate ||
+        _pendingUndoRestore != null) {
+      return;
+    }
     final now = DateTime.now();
     if (_crossEpisodeUndo != null &&
         !now.isBefore(_crossEpisodeUndo!.banner.expiresAt)) {
@@ -887,7 +932,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _undoSkipBanner != effectiveUndoBanner) {
       setState(() {
         _activeSkipPrompt = outcome.prompt;
-        _undoSkipBanner = effectiveUndoBanner;
+        _updateUndoSkipBanner(effectiveUndoBanner);
       });
     }
   }
@@ -954,7 +999,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final storage = await _storageFuture;
     final savedMs = storage.getPosition(_positionKey);
     if (savedMs == null) return;
-    await _player.seek(Duration(milliseconds: savedMs));
+    final target = Duration(milliseconds: savedMs);
+    _skipPromptEngine.onUserSeek(target);
+    await _player.seek(target);
   }
 
   void _handleVerticalDragStart(DragStartDetails details) {
@@ -1235,6 +1282,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     if (!preserveCrossEpisodeUndo) {
       _crossEpisodeUndo = null;
+      _undoExpiryTimer?.cancel();
+      _undoExpiryTimer = null;
     }
     if (resumePositionOverride != null && initialDismissedSegment != null) {
       _pendingUndoRestore = (
@@ -1245,6 +1294,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } else {
       _pendingUndoRestore = null;
     }
+    _openCandidateGeneration++;
+    _isOpeningCandidate = false;
     _skipPromptEngine.reset();
     if (initialDismissedSegment != null) {
       _skipPromptEngine.dismiss(initialDismissedSegment.id);
@@ -1257,9 +1308,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _hasAdvancedToNextEpisode = true;
       _subDelaySeconds = 0.0;
       _activeSkipPrompt = null;
-      _undoSkipBanner = preserveCrossEpisodeUndo
-          ? _crossEpisodeUndo?.banner
-          : null;
+      _updateUndoSkipBanner(
+        preserveCrossEpisodeUndo ? _crossEpisodeUndo?.banner : null,
+      );
       if (closeDrawer) _drawerOpen = false;
     });
     _pushNowPlayingMetadata(force: true);
@@ -1611,6 +1662,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     unawaited(_savePosition());
     _hudHideTimer?.cancel();
     _screenshotFlashTimer?.cancel();
+    _undoExpiryTimer?.cancel();
     unawaited(_wakelockService.disable());
     unawaited(_safeSetSystemVolumeUi(true));
     unawaited(_desktopWindowChannel.exitMiniPlayer().catchError((_) {}));
@@ -1655,13 +1707,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _retry() {
+    _openCandidateGeneration++;
+    _isOpeningCandidate = false;
     _crossEpisodeUndo = null;
     _pendingUndoRestore = null;
+    _undoExpiryTimer?.cancel();
+    _undoExpiryTimer = null;
     _skipPromptEngine.reset();
     setState(() {
       _playbackError = null;
       _activeSkipPrompt = null;
-      _undoSkipBanner = null;
+      _updateUndoSkipBanner(null);
     });
     _btStatsTimer?.cancel();
     _btStatsTimer = null;
@@ -1875,39 +1931,52 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     unawaited(_syncPreparedCastCandidate());
     await _configureProxy(source, playableUrl);
     await _configureDemuxerOptions(source);
-    await _player.open(Media(playableUrl, httpHeaders: source.headers));
-    unawaited(_refreshMpvSkipChapters(_player.state.duration));
-    final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
-    _playbackPrefs = prefs;
-    if (!_initialSpeedLoaded) {
-      _currentSpeed = prefs.defaultSpeed;
-      _initialSpeedLoaded = true;
-      if (mounted) setState(() {});
-    }
-    if (!_playbackStylesLoaded) {
-      _subtitleStyle = prefs.getSubtitleStyle();
-      _anime4kPreset = prefs.getAnime4kPreset();
-      _playbackStylesLoaded = true;
-      if (mounted) setState(() {});
-    }
-    await _applyMpvVisualPreferences();
-    final activeRate = _isTempFastForward
-        ? _temporaryFastForwardRate
-        : _currentSpeed;
-    await _player.setRate(activeRate);
-    final pendingRestore = _pendingUndoRestore;
-    if (pendingRestore != null && pendingRestore.positionKey == _positionKey) {
-      _pendingUndoRestore = null;
-      _skipPromptEngine.dismiss(pendingRestore.dismissedSegmentId);
-      _skipPromptEngine.onUserSeek(pendingRestore.targetPosition);
-      if (_isCasting) {
-        await _castChannel.seek(pendingRestore.targetPosition.inMilliseconds);
-      } else {
-        await _player.seek(pendingRestore.targetPosition);
+    final openGen = ++_openCandidateGeneration;
+    _isOpeningCandidate = true;
+    try {
+      await _player.open(Media(playableUrl, httpHeaders: source.headers));
+      unawaited(_refreshMpvSkipChapters(_player.state.duration));
+      final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
+      _playbackPrefs = prefs;
+      if (!_initialSpeedLoaded) {
+        _currentSpeed = prefs.defaultSpeed;
+        _initialSpeedLoaded = true;
+        if (mounted) setState(() {});
       }
-    } else {
-      await _maybeResumePosition();
+      if (!_playbackStylesLoaded) {
+        _subtitleStyle = prefs.getSubtitleStyle();
+        _anime4kPreset = prefs.getAnime4kPreset();
+        _playbackStylesLoaded = true;
+        if (mounted) setState(() {});
+      }
+      await _applyMpvVisualPreferences();
+      final activeRate = _isTempFastForward
+          ? _temporaryFastForwardRate
+          : _currentSpeed;
+      await _player.setRate(activeRate);
+      if (_openCandidateGeneration != openGen || _isDisposing || !mounted) {
+        return;
+      }
+      final pendingRestore = _pendingUndoRestore;
+      if (pendingRestore != null &&
+          pendingRestore.positionKey == _positionKey) {
+        _pendingUndoRestore = null;
+        _skipPromptEngine.dismiss(pendingRestore.dismissedSegmentId);
+        _skipPromptEngine.onUserSeek(pendingRestore.targetPosition);
+        if (_isCasting) {
+          await _castChannel.seek(pendingRestore.targetPosition.inMilliseconds);
+        } else {
+          await _player.seek(pendingRestore.targetPosition);
+        }
+      } else if (!_isSwitchingCandidate) {
+        await _maybeResumePosition();
+      }
+    } finally {
+      if (_openCandidateGeneration == openGen) {
+        _isOpeningCandidate = false;
+      }
     }
+    if (_openCandidateGeneration != openGen || _isDisposing || !mounted) return;
     await _syncEpisodeHistory(episode: _currentEpisode);
     _pushNowPlayingMetadata(force: true);
     if (mounted) _hasAdvancedToNextEpisode = false;
@@ -1957,6 +2026,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _candidateIndex = newIndex;
       unawaited(_syncPreparedCastCandidate());
       await _openCandidate(candidates[newIndex]);
+      _skipPromptEngine.onUserSeek(capturedPosition);
       await _player.seek(capturedPosition);
     } finally {
       _isSwitchingCandidate = false;
@@ -2261,7 +2331,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _lastPreparedCastUrl = null;
         final resumeMs = next.lastKnownPositionMs;
         if (resumeMs != null && resumeMs > 0) {
-          unawaited(_player.seek(Duration(milliseconds: resumeMs)));
+          final resumeTarget = Duration(milliseconds: resumeMs);
+          _skipPromptEngine.onUserSeek(resumeTarget);
+          unawaited(_player.seek(resumeTarget));
         }
         unawaited(_player.play());
         _syncWakelock(isPlaying: true);
@@ -2863,7 +2935,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               );
                               setState(() {
                                 _crossEpisodeUndo = null;
-                                _undoSkipBanner = null;
+                                _updateUndoSkipBanner(null);
                               });
                               if (isValid) {
                                 _switchToEpisode(
@@ -2876,7 +2948,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               return;
                             }
                             final cmd = _skipPromptEngine.undo();
-                            setState(() => _undoSkipBanner = null);
+                            setState(() => _updateUndoSkipBanner(null));
                             if (cmd != null) {
                               _executeSkipAction(cmd);
                             }

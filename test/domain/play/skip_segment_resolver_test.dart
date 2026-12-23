@@ -194,6 +194,118 @@ void main() {
         expect(planHighFallback.fallbackOpSpanSec, 180);
       },
     );
+
+    test(
+      'replaces an earlier drifted cloud interval when a later cloud interval of the same kind is drift-valid, while preserving L1 mpvChapter priority',
+      () {
+        const cloud = [
+          CloudSkipInterval(
+            id: 'op-drifted-tv',
+            kind: SkipSegmentKind.opening,
+            start: Duration(seconds: 40),
+            end: Duration(seconds: 130),
+            episodeLengthSec: 1460, // |1420 - 1460| == 40s > 12s -> false
+          ),
+          CloudSkipInterval(
+            id: 'op-valid-web',
+            kind: SkipSegmentKind.opening,
+            start: Duration(seconds: 30),
+            end: Duration(seconds: 120),
+            episodeLengthSec: 1422, // |1420 - 1422| == 2s <= 12s -> true
+          ),
+          CloudSkipInterval(
+            id: 'op-second-valid',
+            kind: SkipSegmentKind.opening,
+            start: Duration(seconds: 31),
+            end: Duration(seconds: 121),
+            episodeLengthSec: 1420, // ignored because op-valid-web already won
+          ),
+          CloudSkipInterval(
+            id: 'ed-drifted-1',
+            kind: SkipSegmentKind.ending,
+            start: Duration(seconds: 1300),
+            end: Duration(seconds: 1390),
+            episodeLengthSec: 1460,
+          ),
+          CloudSkipInterval(
+            id: 'ed-drifted-2',
+            kind: SkipSegmentKind.ending,
+            start: Duration(seconds: 1305),
+            end: Duration(seconds: 1395),
+            episodeLengthSec: 1470,
+          ),
+        ];
+
+        final plan = SkipSegmentResolver.resolve(
+          chapters: const [],
+          cloudIntervals: cloud,
+          duration: const Duration(seconds: 1420),
+        );
+
+        expect(plan.opening?.id, 'aniskip-op-valid-web');
+        expect(plan.opening?.canAutoSkip, isTrue);
+        expect(plan.ending?.id, 'aniskip-ed-drifted-1');
+        expect(plan.ending?.canAutoSkip, isFalse);
+
+        // L1 mpvChapter still wins unconditionally over drift-valid cloud OP.
+        final planWithMpv = SkipSegmentResolver.resolve(
+          chapters: const [
+            ParsedMpvChapter(
+              index: 0,
+              title: 'OP',
+              start: Duration(seconds: 28),
+              end: Duration(seconds: 118),
+              kind: MpvChapterKind.opening,
+            ),
+          ],
+          cloudIntervals: cloud,
+          duration: const Duration(seconds: 1420),
+        );
+        expect(planWithMpv.opening?.source, SkipSegmentSource.mpvChapter);
+        expect(planWithMpv.opening?.start, const Duration(seconds: 28));
+      },
+    );
+
+    test(
+      'rejects negative start timestamps in both chapters and cloud intervals',
+      () {
+        const chapters = [
+          ParsedMpvChapter(
+            index: 0,
+            title: 'Corrupted OP',
+            start: Duration(seconds: -5),
+            end: Duration(seconds: 85),
+            kind: MpvChapterKind.opening,
+          ),
+        ];
+        const cloud = [
+          CloudSkipInterval(
+            id: 'negative-op',
+            kind: SkipSegmentKind.opening,
+            start: Duration(milliseconds: -100),
+            end: Duration(seconds: 90),
+            episodeLengthSec: 1420,
+          ),
+          CloudSkipInterval(
+            id: 'negative-ed',
+            kind: SkipSegmentKind.ending,
+            start: Duration(seconds: -10),
+            end: Duration(seconds: 80),
+            episodeLengthSec: 1420,
+          ),
+        ];
+
+        final plan = SkipSegmentResolver.resolve(
+          chapters: chapters,
+          cloudIntervals: cloud,
+          duration: const Duration(seconds: 1420),
+        );
+
+        expect(plan.segments, isEmpty);
+        expect(plan.opening, isNull);
+        expect(plan.ending, isNull);
+      },
+    );
   });
 
   group('EpisodeSkipPlan.resolveActionFor (C-Part ending logic)', () {

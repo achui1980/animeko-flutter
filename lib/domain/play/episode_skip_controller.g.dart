@@ -59,7 +59,7 @@ final class EpisodeSkipControllerProvider
 }
 
 String _$episodeSkipControllerHash() =>
-    r'1c6f682c5e9dea823a1b6c2363528ba0380ab508';
+    r'1a7b35707d3ab1f3978911f8f21641bb53bf1db5';
 
 final class EpisodeSkipControllerFamily extends $Family
     with

@@ -447,6 +447,19 @@ class _RecordingSkipCacheRepository implements SkipCacheRepository {
   ) async {}
 }
 
+class _InterimTickOnOpenPlatformPlayer extends FakePlatformPlayer {
+  _InterimTickOnOpenPlatformPlayer({required this.openDuration});
+
+  final Duration openDuration;
+
+  @override
+  Future<void> open(Playable playable, {bool play = true}) async {
+    await super.open(playable, play: play);
+    emitDuration(openDuration);
+    emitPosition(const Duration(milliseconds: 200));
+  }
+}
+
 void main() {
   const subjectId = 42;
   const subjectName = '葬送的芙莉莲';
@@ -2142,6 +2155,213 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(decimalSkipCache.queriedEpisodeNumbers, ['12.5']);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'suppresses autoSkipOp on interim 0:00 open ticks and programmatic resume/switch/cast seeks into OP head window while preserving fresh 0:00 OP auto-skip',
+      (tester) async {
+        // 1. Interim 0:00.2 tick emitted during _openCandidate before _maybeResumePosition()
+        // on a 0:00 cold-open OP must NOT fire SeekTo(90s) or show skip-undo-pill.
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': false,
+          'playback_position_$subjectId::xifan::第01集': 45000,
+        });
+        fakePlatform = _InterimTickOnOpenPlatformPlayer(
+          openDuration: const Duration(seconds: 1420),
+        );
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'OP', 'time': 0.0},
+          {'title': 'Part A', 'time': 90.0},
+        ]);
+        player = Player(platformPlayer: fakePlatform);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(fakePlatform.seeks, [const Duration(seconds: 45)]);
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        // 2. Resuming into [op.start, op.start + 4s] (32s inside OP [30s..120s]),
+        // switching candidate at 32s, and AirPlay cast-deactivation at 32s must NOT auto-skip.
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': false,
+          'playback_position_$subjectId::xifan::第01集': 32000,
+        });
+        fakePlatform = FakePlatformPlayer();
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Avant', 'time': 0.0},
+          {'title': 'OP', 'time': 30.0},
+          {'title': 'Part A', 'time': 120.0},
+        ]);
+        player = Player(platformPlayer: fakePlatform);
+
+        await tester.pumpWidget(
+          buildHarness(
+            initialEpisode: ep1,
+            overrideCandidatesForInitial: const [
+              XifanPlaybackSource(url: 'https://cdn.example.com/ep1-a.m3u8'),
+              XifanPlaybackSource(url: 'https://cdn.example.com/ep1-b.m3u8'),
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Saved resume landed at 32s; subsequent tick at 33s (still in [30s, 34s])
+        // shows manual skip pill instead of auto-skipping to 120s.
+        expect(fakePlatform.seeks, [const Duration(seconds: 32)]);
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(seconds: 33));
+        await tester.pump();
+        expect(fakePlatform.seeks, isEmpty);
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+        expect(find.byKey(const Key('skip-segment-pill')), findsOneWidget);
+
+        // Switching candidate while at 33s seeks to 33s without auto-skipping on 33.5s tick.
+        tester
+            .widget<PlayerBottomBar>(find.byType(PlayerBottomBar))
+            .onLineSwitch!();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.tap(find.text('线路 2'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(fakePlatform.seeks, [const Duration(seconds: 33)]);
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(
+          const Duration(seconds: 33, milliseconds: 500),
+        );
+        await tester.pump();
+        expect(fakePlatform.seeks, isEmpty);
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+
+        // AirPlay cast activation and deactivation back into [30s, 34s] (31s)
+        // seeks to 31s without auto-skipping on subsequent 32s tick.
+        castChannel.controller.add(
+          const CastEvent(type: CastEventType.activated, deviceName: '客厅电视'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        fakePlatform.seeks.clear();
+        castChannel.controller.add(
+          const CastEvent(
+            type: CastEventType.deactivated,
+            lastPositionMs: 31000,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(fakePlatform.seeks, [const Duration(seconds: 31)]);
+
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(seconds: 32));
+        await tester.pump();
+        expect(fakePlatform.seeks, isEmpty);
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        // 3. Fresh episode with NO saved resume position and 0:00 OP still
+        // evaluates normal ticks in [0:00, 0:04] right after _openCandidate clears.
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': false,
+        });
+        fakePlatform = FakePlatformPlayer();
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'OP', 'time': 0.0},
+          {'title': 'Part A', 'time': 90.0},
+        ]);
+        player = Player(platformPlayer: fakePlatform);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(milliseconds: 500));
+        await tester.pump();
+
+        expect(fakePlatform.seeks, [const Duration(seconds: 90)]);
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'auto-dismisses skip-undo-pill after 5s with zero subsequent position ticks for both autoSkipOp and cross-episode autoSkipEd',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': true,
+          'playback_pref_auto_play_next': true,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Avant', 'time': 0.0},
+          {'title': 'OP', 'time': 30.0},
+          {'title': 'Main', 'time': 120.0},
+          {'title': 'ED', 'time': 1330.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // 1. Trigger autoSkipOp, emit NO further position ticks, pump 6s -> banner auto-dismisses.
+        fakePlatform.emitPosition(const Duration(seconds: 29));
+        await tester.pump();
+        fakePlatform.emitPosition(const Duration(seconds: 31));
+        await tester.pump();
+
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+        expect(find.text('已自动跳过片头'), findsOneWidget);
+
+        await tester.pump(const Duration(seconds: 6));
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+
+        // 2. Trigger autoSkipEd next-episode jump while Episode 2 buffers with zero ticks -> banner auto-dismisses.
+        fakePlatform.emitPosition(const Duration(seconds: 1329));
+        await tester.pump();
+        fakePlatform.emitPosition(const Duration(seconds: 1332));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(
+          Uri.decodeFull((fakePlatform.lastOpened as Media).uri),
+          contains('第02集'),
+        );
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+        expect(find.text('已自动跳过片尾'), findsOneWidget);
+
+        // Zero position ticks emitted on Episode 2 while buffering > 5s:
+        await tester.pump(const Duration(seconds: 6));
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

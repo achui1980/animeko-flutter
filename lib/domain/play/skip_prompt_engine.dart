@@ -69,6 +69,7 @@ class SkipPromptEngine {
   final DateTime Function() _now;
 
   Duration? _lastPosition;
+  Duration? _unmatchedSeekTarget;
   String? _enteredSegmentId;
   DateTime? _enteredAt;
   bool _manualEntry = false;
@@ -79,6 +80,7 @@ class SkipPromptEngine {
 
   void reset() {
     _lastPosition = null;
+    _unmatchedSeekTarget = null;
     _enteredSegmentId = null;
     _enteredAt = null;
     _manualEntry = false;
@@ -90,11 +92,21 @@ class SkipPromptEngine {
 
   void onUserSeek(Duration target) {
     _pendingUserSeek = true;
+    _unmatchedSeekTarget = target;
     _lastPosition = target;
   }
 
   void dismiss(String segmentId) {
     _dismissedIds.add(segmentId);
+  }
+
+  void expireUndoBanner([UndoSkipBanner? banner]) {
+    if (_undoBanner == null) return;
+    if (banner == null ||
+        _undoBanner == banner ||
+        !_now().isBefore(_undoBanner!.expiresAt)) {
+      _undoBanner = null;
+    }
   }
 
   SkipAction? undo() {
@@ -104,6 +116,7 @@ class SkipPromptEngine {
     if (!_now().isBefore(banner.expiresAt)) return null;
     _dismissedIds.add(banner.segment.id);
     _pendingUserSeek = true;
+    _unmatchedSeekTarget = banner.originPosition;
     return SkipAction.seekTo(banner.originPosition, label: '撤销');
   }
 
@@ -130,6 +143,11 @@ class SkipPromptEngine {
     _pendingUserSeek = false;
     _lastPosition = position;
 
+    if (_unmatchedSeekTarget != null &&
+        (position - _unmatchedSeekTarget!).abs() > _naturalEntryWindow) {
+      _unmatchedSeekTarget = null;
+    }
+
     final activeSegment = _findActivePromptableSegment(position, plan);
     if (activeSegment == null) {
       _enteredSegmentId = null;
@@ -138,13 +156,19 @@ class SkipPromptEngine {
       return SkipTickOutcome(undoBanner: _undoBanner);
     }
 
+    final seekTargetInActiveSegment =
+        _unmatchedSeekTarget != null &&
+        _unmatchedSeekTarget! >= activeSegment.start &&
+        _unmatchedSeekTarget! < activeSegment.end - _tailBuffer;
+    _unmatchedSeekTarget = null;
+
     if (_enteredSegmentId != activeSegment.id) {
       _enteredSegmentId = activeSegment.id;
       _enteredAt = now;
       final inHeadWindow =
           position <= activeSegment.start + _naturalEntryWindow;
-      _manualEntry = wasUserSeek || !inHeadWindow;
-    } else if (wasUserSeek) {
+      _manualEntry = wasUserSeek || seekTargetInActiveSegment || !inHeadWindow;
+    } else if (wasUserSeek || seekTargetInActiveSegment) {
       _manualEntry = true;
     }
 

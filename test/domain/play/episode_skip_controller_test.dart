@@ -32,15 +32,41 @@ class _ThrowingSubjectDetailController extends SubjectDetailController {
 }
 
 class _FakeMalMapper extends AniListMalMapper {
-  _FakeMalMapper(this._malId);
+  _FakeMalMapper(this._malId, {this.shouldThrow = false});
 
   final int? _malId;
+  final bool shouldThrow;
   int calls = 0;
 
   @override
   Future<int?> resolveMalId(SubjectDetail subject) async {
     calls++;
+    if (shouldThrow) {
+      throw StateError('AniList GraphQL returned errors');
+    }
     return _malId;
+  }
+}
+
+class _SaveThrowingSkipCacheRepository extends SkipCacheRepository {
+  _SaveThrowingSkipCacheRepository(super.db);
+
+  @override
+  Future<void> saveSkipIntervals(
+    int malId,
+    String episodeNumber,
+    List<CloudSkipInterval> intervals,
+  ) async {
+    throw StateError('sqlite disk full');
+  }
+}
+
+class _ThrowingPrefsStorage extends PlaybackPreferencesStorage {
+  _ThrowingPrefsStorage(super.prefs);
+
+  @override
+  Future<void> setSubjectOpSpanSec(int subjectId, int seconds) {
+    return Future<void>.error(StateError('prefs write rejected'));
   }
 }
 
@@ -430,6 +456,95 @@ void main() {
         expect(container.read(nullEpProvider).fallbackOpSpanSec, 88);
         expect(fakeMapper.calls, 0);
         expect(fakeAniskip.calls, 0);
+      },
+    );
+
+    test(
+      'does not write 7-day negative MAL cache when AniListMalMapper throws GraphQL errors',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final prefsStorage = PlaybackPreferencesStorage(prefs);
+        final cacheRepo = SkipCacheRepository(db);
+        final throwingMapper = _FakeMalMapper(null, shouldThrow: true);
+        final fakeAniskip = _FakeAniskipApi(const []);
+
+        final container = ProviderContainer(
+          overrides: [
+            skipCacheRepositoryProvider.overrideWithValue(cacheRepo),
+            aniListMalMapperProvider.overrideWithValue(throwingMapper),
+            aniskipApiProvider.overrideWithValue(fakeAniskip),
+            playbackPreferencesStorageProvider.overrideWith(
+              (ref) async => prefsStorage,
+            ),
+            subjectDetailControllerProvider(
+              subjectId: 400602,
+            ).overrideWith(() => _StubSubjectDetailController(_frierenDetail)),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final provider = episodeSkipControllerProvider(
+          subjectId: 400602,
+          episodeNumber: '1',
+        );
+        final sub = container.listen(provider, (_, _) {});
+        addTearDown(sub.close);
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(throwingMapper.calls, 1);
+        expect(fakeAniskip.calls, 0);
+        expect(await cacheRepo.readMalId(400602), isNull);
+      },
+    );
+
+    test(
+      'applies cloud intervals in memory before saveSkipIntervals and ignores rejected setSubjectOpSpanSec futures',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final prefsStorage = _ThrowingPrefsStorage(prefs);
+        final throwingSaveCache = _SaveThrowingSkipCacheRepository(db);
+        await throwingSaveCache.saveMalId(400602, 52991);
+        final fakeAniskip = _FakeAniskipApi(const [
+          CloudSkipInterval(
+            id: 'in-memory-op',
+            kind: SkipSegmentKind.opening,
+            start: Duration(seconds: 30),
+            end: Duration(seconds: 120),
+            episodeLengthSec: 1420,
+          ),
+        ]);
+
+        final container = ProviderContainer(
+          overrides: [
+            skipCacheRepositoryProvider.overrideWithValue(throwingSaveCache),
+            aniskipApiProvider.overrideWithValue(fakeAniskip),
+            playbackPreferencesStorageProvider.overrideWith(
+              (ref) async => prefsStorage,
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final provider = episodeSkipControllerProvider(
+          subjectId: 400602,
+          episodeNumber: '1',
+        );
+        final sub = container.listen(provider, (_, _) {});
+        addTearDown(sub.close);
+
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        container
+            .read(provider.notifier)
+            .updateDuration(const Duration(seconds: 1420));
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final plan = container.read(provider);
+        expect(plan.opening?.id, 'aniskip-in-memory-op');
+        expect(plan.opening?.canAutoSkip, isTrue);
+        expect(plan.fallbackOpSpanSec, 90);
       },
     );
   });

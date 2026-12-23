@@ -63,7 +63,12 @@ class AniListMalMapper {
       },
     );
     final media = response.data?['data']?['Page']?['media'];
-    if (media is! List) return const [];
+    if (media is! List) {
+      if (response.data?['errors'] != null) {
+        throw StateError('AniList GraphQL returned errors');
+      }
+      return const [];
+    }
     return media
         .whereType<Map>()
         .map((entry) => Map<String, dynamic>.from(entry))

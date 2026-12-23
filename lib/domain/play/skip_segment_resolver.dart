@@ -23,6 +23,9 @@ class SkipSegmentResolver {
         MpvChapterKind.previewOrSponsor || MpvChapterKind.story => null,
       };
       if (kind == null || segmentsByKind.containsKey(kind)) continue;
+      if (chapter.start < Duration.zero || chapter.end <= chapter.start) {
+        continue;
+      }
       if (duration > Duration.zero && chapter.start >= duration) continue;
       final clampedEnd = duration > Duration.zero && chapter.end > duration
           ? duration
@@ -40,10 +43,19 @@ class SkipSegmentResolver {
       );
     }
 
-    // Tier 2: Cloud Aniskip intervals fill any missing segment kinds.
+    // Tier 2: Cloud Aniskip intervals fill any missing segment kinds, and a
+    // drift-valid cloud interval can replace an earlier drifted cloud interval
+    // of the same kind.
     for (final interval in cloudIntervals) {
-      if (segmentsByKind.containsKey(interval.kind)) continue;
-      if (interval.end <= interval.start) continue;
+      final existing = segmentsByKind[interval.kind];
+      if (existing != null &&
+          (existing.source == SkipSegmentSource.mpvChapter ||
+              existing.canAutoSkip)) {
+        continue;
+      }
+      if (interval.start < Duration.zero || interval.end <= interval.start) {
+        continue;
+      }
       if (duration > Duration.zero && interval.start >= duration) continue;
 
       final fitsWithinDuration =
@@ -59,6 +71,8 @@ class SkipSegmentResolver {
           (duration.inMilliseconds / 1000.0 - interval.episodeLengthSec)
                   .abs() <=
               maxAutoSkipDriftSeconds;
+      final canAutoSkip = fitsWithinDuration && driftWithinBounds;
+      if (existing != null && !canAutoSkip) continue;
 
       segmentsByKind[interval.kind] = SkipSegment(
         id: interval.id.isNotEmpty
@@ -68,7 +82,7 @@ class SkipSegmentResolver {
         source: SkipSegmentSource.aniskip,
         start: interval.start,
         end: clampedEnd,
-        canAutoSkip: fitsWithinDuration && driftWithinBounds,
+        canAutoSkip: canAutoSkip,
         referenceEpisodeLengthSec: interval.episodeLengthSec,
       );
     }

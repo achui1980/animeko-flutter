@@ -180,6 +180,78 @@ void main() {
     },
   );
 
+  test(
+    'rejects negative and non-finite startTime/endTime and sanitizes non-finite episodeLength',
+    () async {
+      final dio = Dio();
+      dio.interceptors.add(
+        InterceptorsWrapper(
+          onRequest: (options, handler) {
+            handler.resolve(
+              Response<Map<String, dynamic>>(
+                requestOptions: options,
+                statusCode: 200,
+                data: <String, dynamic>{
+                  'found': true,
+                  'results': <Map<String, dynamic>>[
+                    {
+                      'interval': {'startTime': -0.5, 'endTime': 89.5},
+                      'skipType': 'op',
+                      'skipId': 'neg-start',
+                      'episodeLength': 1420.0,
+                    },
+                    {
+                      'interval': {'startTime': double.nan, 'endTime': 90.0},
+                      'skipType': 'op',
+                      'skipId': 'nan-start',
+                      'episodeLength': 1420.0,
+                    },
+                    {
+                      'interval': {
+                        'startTime': double.negativeInfinity,
+                        'endTime': 90.0,
+                      },
+                      'skipType': 'op',
+                      'skipId': 'neginf-start',
+                      'episodeLength': 1420.0,
+                    },
+                    {
+                      'interval': {
+                        'startTime': 10.0,
+                        'endTime': double.infinity,
+                      },
+                      'skipType': 'op',
+                      'skipId': 'inf-end',
+                      'episodeLength': 1420.0,
+                    },
+                    {
+                      'interval': {'startTime': 0.0, 'endTime': 90.0},
+                      'skipType': 'op',
+                      'skipId': 'valid-zero-start',
+                      'episodeLength': double.nan,
+                    },
+                  ],
+                },
+              ),
+            );
+          },
+        ),
+      );
+
+      final api = AniskipApi(dio: dio);
+      final parsed = await api.fetchSkipIntervals(
+        malId: 52991,
+        episodeNumber: '1',
+      );
+
+      expect(parsed, hasLength(1));
+      expect(parsed.single.id, 'valid-zero-start');
+      expect(parsed.single.start, Duration.zero);
+      expect(parsed.single.end, const Duration(seconds: 90));
+      expect(parsed.single.episodeLengthSec, 0.0);
+    },
+  );
+
   test('aniskipApiProvider constructs an AniskipApi', () {
     final container = ProviderContainer();
     addTearDown(container.dispose);
