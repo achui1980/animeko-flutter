@@ -101,9 +101,9 @@ void main() {
     expect(rows.single.imageUrl, 'https://example.com/a.jpg');
   });
 
-  test('AppDatabase.schemaVersion is 5 (bumped for download progress '
-      'columns)', () {
-    expect(db.schemaVersion, 5);
+  test('AppDatabase.schemaVersion is 6 (bumped for MAL/Aniskip skip cache '
+      'tables)', () {
+    expect(db.schemaVersion, 6);
   });
 
   test('mikanSubjectMappings table round-trips a resolved row', () async {
@@ -247,6 +247,39 @@ void main() {
     expect(row.totalBytes, isNull);
     expect(row.episodeDir, isNull);
   });
+
+  test(
+    'onUpgrade from schema 5 creates malSubjectMappings and episodeSkipCache '
+    'tables',
+    () async {
+      await db.customStatement('DROP TABLE mal_subject_mappings');
+      await db.customStatement('DROP TABLE episode_skip_cache');
+
+      await db.migration.onUpgrade(Migrator(db), 5, 6);
+
+      await db
+          .into(db.malSubjectMappings)
+          .insert(
+            MalSubjectMappingsCompanion.insert(
+              subjectId: const Value(400602),
+              malId: const Value(52991),
+              resolvedAt: DateTime.utc(2026, 12, 23),
+            ),
+          );
+      await db
+          .into(db.episodeSkipCache)
+          .insert(
+            EpisodeSkipCacheCompanion.insert(
+              malId: 52991,
+              episodeNumber: '1',
+              payloadJson: '[]',
+              fetchedAt: DateTime.utc(2026, 12, 23),
+            ),
+          );
+      expect(await db.select(db.malSubjectMappings).get(), hasLength(1));
+      expect(await db.select(db.episodeSkipCache).get(), hasLength(1));
+    },
+  );
 
   test('searchHistory table round-trips a row', () async {
     await db

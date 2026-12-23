@@ -108,6 +108,28 @@ class MikanSubjectMappings extends Table {
   Set<Column> get primaryKey => {subjectId};
 }
 
+/// Cached Bangumi subjectId -> MyAnimeList malId resolution used by Aniskip.
+/// A null [malId] records a confirmed negative lookup (7-day TTL).
+class MalSubjectMappings extends Table {
+  IntColumn get subjectId => integer()();
+  IntColumn get malId => integer().nullable()();
+  DateTimeColumn get resolvedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {subjectId};
+}
+
+/// Cached Aniskip v2 skip intervals keyed by (malId, episodeNumber).
+class EpisodeSkipCache extends Table {
+  IntColumn get malId => integer()();
+  TextColumn get episodeNumber => text()();
+  TextColumn get payloadJson => text()();
+  DateTimeColumn get fetchedAt => dateTime()();
+
+  @override
+  Set<Column> get primaryKey => {malId, episodeNumber};
+}
+
 class DownloadedEpisodes extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get sourceId => text()();
@@ -164,6 +186,8 @@ class DownloadedEpisodes extends Table {
     SearchHistory,
     SubjectImageCache,
     MikanSubjectMappings,
+    MalSubjectMappings,
+    EpisodeSkipCache,
     DownloadedEpisodes,
   ],
 )
@@ -171,7 +195,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 5;
+  int get schemaVersion => 6;
 
   /// SQLite does not enforce declared FOREIGN KEY constraints unless this
   /// pragma is turned on for the connection -- drift does not do this
@@ -203,6 +227,10 @@ class AppDatabase extends _$AppDatabase {
           downloadedEpisodes.lastProgressAt,
         );
         await m.addColumn(downloadedEpisodes, downloadedEpisodes.episodeDir);
+      }
+      if (from < 6) {
+        await m.createTable(malSubjectMappings);
+        await m.createTable(episodeSkipCache);
       }
     },
     beforeOpen: (details) async {

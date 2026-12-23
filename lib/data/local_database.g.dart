@@ -1797,6 +1797,592 @@ class MikanSubjectMappingsCompanion
   }
 }
 
+class $MalSubjectMappingsTable extends MalSubjectMappings
+    with TableInfo<$MalSubjectMappingsTable, MalSubjectMapping> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $MalSubjectMappingsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _subjectIdMeta = const VerificationMeta(
+    'subjectId',
+  );
+  @override
+  late final GeneratedColumn<int> subjectId = GeneratedColumn<int>(
+    'subject_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _malIdMeta = const VerificationMeta('malId');
+  @override
+  late final GeneratedColumn<int> malId = GeneratedColumn<int>(
+    'mal_id',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
+  static const VerificationMeta _resolvedAtMeta = const VerificationMeta(
+    'resolvedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> resolvedAt = GeneratedColumn<DateTime>(
+    'resolved_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [subjectId, malId, resolvedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'mal_subject_mappings';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<MalSubjectMapping> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('subject_id')) {
+      context.handle(
+        _subjectIdMeta,
+        subjectId.isAcceptableOrUnknown(data['subject_id']!, _subjectIdMeta),
+      );
+    }
+    if (data.containsKey('mal_id')) {
+      context.handle(
+        _malIdMeta,
+        malId.isAcceptableOrUnknown(data['mal_id']!, _malIdMeta),
+      );
+    }
+    if (data.containsKey('resolved_at')) {
+      context.handle(
+        _resolvedAtMeta,
+        resolvedAt.isAcceptableOrUnknown(data['resolved_at']!, _resolvedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_resolvedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {subjectId};
+  @override
+  MalSubjectMapping map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return MalSubjectMapping(
+      subjectId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}subject_id'],
+      )!,
+      malId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}mal_id'],
+      ),
+      resolvedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}resolved_at'],
+      )!,
+    );
+  }
+
+  @override
+  $MalSubjectMappingsTable createAlias(String alias) {
+    return $MalSubjectMappingsTable(attachedDatabase, alias);
+  }
+}
+
+class MalSubjectMapping extends DataClass
+    implements Insertable<MalSubjectMapping> {
+  final int subjectId;
+  final int? malId;
+  final DateTime resolvedAt;
+  const MalSubjectMapping({
+    required this.subjectId,
+    this.malId,
+    required this.resolvedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['subject_id'] = Variable<int>(subjectId);
+    if (!nullToAbsent || malId != null) {
+      map['mal_id'] = Variable<int>(malId);
+    }
+    map['resolved_at'] = Variable<DateTime>(resolvedAt);
+    return map;
+  }
+
+  MalSubjectMappingsCompanion toCompanion(bool nullToAbsent) {
+    return MalSubjectMappingsCompanion(
+      subjectId: Value(subjectId),
+      malId: malId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(malId),
+      resolvedAt: Value(resolvedAt),
+    );
+  }
+
+  factory MalSubjectMapping.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return MalSubjectMapping(
+      subjectId: serializer.fromJson<int>(json['subjectId']),
+      malId: serializer.fromJson<int?>(json['malId']),
+      resolvedAt: serializer.fromJson<DateTime>(json['resolvedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'subjectId': serializer.toJson<int>(subjectId),
+      'malId': serializer.toJson<int?>(malId),
+      'resolvedAt': serializer.toJson<DateTime>(resolvedAt),
+    };
+  }
+
+  MalSubjectMapping copyWith({
+    int? subjectId,
+    Value<int?> malId = const Value.absent(),
+    DateTime? resolvedAt,
+  }) => MalSubjectMapping(
+    subjectId: subjectId ?? this.subjectId,
+    malId: malId.present ? malId.value : this.malId,
+    resolvedAt: resolvedAt ?? this.resolvedAt,
+  );
+  MalSubjectMapping copyWithCompanion(MalSubjectMappingsCompanion data) {
+    return MalSubjectMapping(
+      subjectId: data.subjectId.present ? data.subjectId.value : this.subjectId,
+      malId: data.malId.present ? data.malId.value : this.malId,
+      resolvedAt: data.resolvedAt.present
+          ? data.resolvedAt.value
+          : this.resolvedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MalSubjectMapping(')
+          ..write('subjectId: $subjectId, ')
+          ..write('malId: $malId, ')
+          ..write('resolvedAt: $resolvedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(subjectId, malId, resolvedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is MalSubjectMapping &&
+          other.subjectId == this.subjectId &&
+          other.malId == this.malId &&
+          other.resolvedAt == this.resolvedAt);
+}
+
+class MalSubjectMappingsCompanion extends UpdateCompanion<MalSubjectMapping> {
+  final Value<int> subjectId;
+  final Value<int?> malId;
+  final Value<DateTime> resolvedAt;
+  const MalSubjectMappingsCompanion({
+    this.subjectId = const Value.absent(),
+    this.malId = const Value.absent(),
+    this.resolvedAt = const Value.absent(),
+  });
+  MalSubjectMappingsCompanion.insert({
+    this.subjectId = const Value.absent(),
+    this.malId = const Value.absent(),
+    required DateTime resolvedAt,
+  }) : resolvedAt = Value(resolvedAt);
+  static Insertable<MalSubjectMapping> custom({
+    Expression<int>? subjectId,
+    Expression<int>? malId,
+    Expression<DateTime>? resolvedAt,
+  }) {
+    return RawValuesInsertable({
+      if (subjectId != null) 'subject_id': subjectId,
+      if (malId != null) 'mal_id': malId,
+      if (resolvedAt != null) 'resolved_at': resolvedAt,
+    });
+  }
+
+  MalSubjectMappingsCompanion copyWith({
+    Value<int>? subjectId,
+    Value<int?>? malId,
+    Value<DateTime>? resolvedAt,
+  }) {
+    return MalSubjectMappingsCompanion(
+      subjectId: subjectId ?? this.subjectId,
+      malId: malId ?? this.malId,
+      resolvedAt: resolvedAt ?? this.resolvedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (subjectId.present) {
+      map['subject_id'] = Variable<int>(subjectId.value);
+    }
+    if (malId.present) {
+      map['mal_id'] = Variable<int>(malId.value);
+    }
+    if (resolvedAt.present) {
+      map['resolved_at'] = Variable<DateTime>(resolvedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('MalSubjectMappingsCompanion(')
+          ..write('subjectId: $subjectId, ')
+          ..write('malId: $malId, ')
+          ..write('resolvedAt: $resolvedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $EpisodeSkipCacheTable extends EpisodeSkipCache
+    with TableInfo<$EpisodeSkipCacheTable, EpisodeSkipCacheData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $EpisodeSkipCacheTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _malIdMeta = const VerificationMeta('malId');
+  @override
+  late final GeneratedColumn<int> malId = GeneratedColumn<int>(
+    'mal_id',
+    aliasedName,
+    false,
+    type: DriftSqlType.int,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _episodeNumberMeta = const VerificationMeta(
+    'episodeNumber',
+  );
+  @override
+  late final GeneratedColumn<String> episodeNumber = GeneratedColumn<String>(
+    'episode_number',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _payloadJsonMeta = const VerificationMeta(
+    'payloadJson',
+  );
+  @override
+  late final GeneratedColumn<String> payloadJson = GeneratedColumn<String>(
+    'payload_json',
+    aliasedName,
+    false,
+    type: DriftSqlType.string,
+    requiredDuringInsert: true,
+  );
+  static const VerificationMeta _fetchedAtMeta = const VerificationMeta(
+    'fetchedAt',
+  );
+  @override
+  late final GeneratedColumn<DateTime> fetchedAt = GeneratedColumn<DateTime>(
+    'fetched_at',
+    aliasedName,
+    false,
+    type: DriftSqlType.dateTime,
+    requiredDuringInsert: true,
+  );
+  @override
+  List<GeneratedColumn> get $columns => [
+    malId,
+    episodeNumber,
+    payloadJson,
+    fetchedAt,
+  ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'episode_skip_cache';
+  @override
+  VerificationContext validateIntegrity(
+    Insertable<EpisodeSkipCacheData> instance, {
+    bool isInserting = false,
+  }) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('mal_id')) {
+      context.handle(
+        _malIdMeta,
+        malId.isAcceptableOrUnknown(data['mal_id']!, _malIdMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_malIdMeta);
+    }
+    if (data.containsKey('episode_number')) {
+      context.handle(
+        _episodeNumberMeta,
+        episodeNumber.isAcceptableOrUnknown(
+          data['episode_number']!,
+          _episodeNumberMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_episodeNumberMeta);
+    }
+    if (data.containsKey('payload_json')) {
+      context.handle(
+        _payloadJsonMeta,
+        payloadJson.isAcceptableOrUnknown(
+          data['payload_json']!,
+          _payloadJsonMeta,
+        ),
+      );
+    } else if (isInserting) {
+      context.missing(_payloadJsonMeta);
+    }
+    if (data.containsKey('fetched_at')) {
+      context.handle(
+        _fetchedAtMeta,
+        fetchedAt.isAcceptableOrUnknown(data['fetched_at']!, _fetchedAtMeta),
+      );
+    } else if (isInserting) {
+      context.missing(_fetchedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {malId, episodeNumber};
+  @override
+  EpisodeSkipCacheData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return EpisodeSkipCacheData(
+      malId: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}mal_id'],
+      )!,
+      episodeNumber: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}episode_number'],
+      )!,
+      payloadJson: attachedDatabase.typeMapping.read(
+        DriftSqlType.string,
+        data['${effectivePrefix}payload_json'],
+      )!,
+      fetchedAt: attachedDatabase.typeMapping.read(
+        DriftSqlType.dateTime,
+        data['${effectivePrefix}fetched_at'],
+      )!,
+    );
+  }
+
+  @override
+  $EpisodeSkipCacheTable createAlias(String alias) {
+    return $EpisodeSkipCacheTable(attachedDatabase, alias);
+  }
+}
+
+class EpisodeSkipCacheData extends DataClass
+    implements Insertable<EpisodeSkipCacheData> {
+  final int malId;
+  final String episodeNumber;
+  final String payloadJson;
+  final DateTime fetchedAt;
+  const EpisodeSkipCacheData({
+    required this.malId,
+    required this.episodeNumber,
+    required this.payloadJson,
+    required this.fetchedAt,
+  });
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['mal_id'] = Variable<int>(malId);
+    map['episode_number'] = Variable<String>(episodeNumber);
+    map['payload_json'] = Variable<String>(payloadJson);
+    map['fetched_at'] = Variable<DateTime>(fetchedAt);
+    return map;
+  }
+
+  EpisodeSkipCacheCompanion toCompanion(bool nullToAbsent) {
+    return EpisodeSkipCacheCompanion(
+      malId: Value(malId),
+      episodeNumber: Value(episodeNumber),
+      payloadJson: Value(payloadJson),
+      fetchedAt: Value(fetchedAt),
+    );
+  }
+
+  factory EpisodeSkipCacheData.fromJson(
+    Map<String, dynamic> json, {
+    ValueSerializer? serializer,
+  }) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return EpisodeSkipCacheData(
+      malId: serializer.fromJson<int>(json['malId']),
+      episodeNumber: serializer.fromJson<String>(json['episodeNumber']),
+      payloadJson: serializer.fromJson<String>(json['payloadJson']),
+      fetchedAt: serializer.fromJson<DateTime>(json['fetchedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'malId': serializer.toJson<int>(malId),
+      'episodeNumber': serializer.toJson<String>(episodeNumber),
+      'payloadJson': serializer.toJson<String>(payloadJson),
+      'fetchedAt': serializer.toJson<DateTime>(fetchedAt),
+    };
+  }
+
+  EpisodeSkipCacheData copyWith({
+    int? malId,
+    String? episodeNumber,
+    String? payloadJson,
+    DateTime? fetchedAt,
+  }) => EpisodeSkipCacheData(
+    malId: malId ?? this.malId,
+    episodeNumber: episodeNumber ?? this.episodeNumber,
+    payloadJson: payloadJson ?? this.payloadJson,
+    fetchedAt: fetchedAt ?? this.fetchedAt,
+  );
+  EpisodeSkipCacheData copyWithCompanion(EpisodeSkipCacheCompanion data) {
+    return EpisodeSkipCacheData(
+      malId: data.malId.present ? data.malId.value : this.malId,
+      episodeNumber: data.episodeNumber.present
+          ? data.episodeNumber.value
+          : this.episodeNumber,
+      payloadJson: data.payloadJson.present
+          ? data.payloadJson.value
+          : this.payloadJson,
+      fetchedAt: data.fetchedAt.present ? data.fetchedAt.value : this.fetchedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EpisodeSkipCacheData(')
+          ..write('malId: $malId, ')
+          ..write('episodeNumber: $episodeNumber, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('fetchedAt: $fetchedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(malId, episodeNumber, payloadJson, fetchedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is EpisodeSkipCacheData &&
+          other.malId == this.malId &&
+          other.episodeNumber == this.episodeNumber &&
+          other.payloadJson == this.payloadJson &&
+          other.fetchedAt == this.fetchedAt);
+}
+
+class EpisodeSkipCacheCompanion extends UpdateCompanion<EpisodeSkipCacheData> {
+  final Value<int> malId;
+  final Value<String> episodeNumber;
+  final Value<String> payloadJson;
+  final Value<DateTime> fetchedAt;
+  final Value<int> rowid;
+  const EpisodeSkipCacheCompanion({
+    this.malId = const Value.absent(),
+    this.episodeNumber = const Value.absent(),
+    this.payloadJson = const Value.absent(),
+    this.fetchedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  EpisodeSkipCacheCompanion.insert({
+    required int malId,
+    required String episodeNumber,
+    required String payloadJson,
+    required DateTime fetchedAt,
+    this.rowid = const Value.absent(),
+  }) : malId = Value(malId),
+       episodeNumber = Value(episodeNumber),
+       payloadJson = Value(payloadJson),
+       fetchedAt = Value(fetchedAt);
+  static Insertable<EpisodeSkipCacheData> custom({
+    Expression<int>? malId,
+    Expression<String>? episodeNumber,
+    Expression<String>? payloadJson,
+    Expression<DateTime>? fetchedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (malId != null) 'mal_id': malId,
+      if (episodeNumber != null) 'episode_number': episodeNumber,
+      if (payloadJson != null) 'payload_json': payloadJson,
+      if (fetchedAt != null) 'fetched_at': fetchedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  EpisodeSkipCacheCompanion copyWith({
+    Value<int>? malId,
+    Value<String>? episodeNumber,
+    Value<String>? payloadJson,
+    Value<DateTime>? fetchedAt,
+    Value<int>? rowid,
+  }) {
+    return EpisodeSkipCacheCompanion(
+      malId: malId ?? this.malId,
+      episodeNumber: episodeNumber ?? this.episodeNumber,
+      payloadJson: payloadJson ?? this.payloadJson,
+      fetchedAt: fetchedAt ?? this.fetchedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (malId.present) {
+      map['mal_id'] = Variable<int>(malId.value);
+    }
+    if (episodeNumber.present) {
+      map['episode_number'] = Variable<String>(episodeNumber.value);
+    }
+    if (payloadJson.present) {
+      map['payload_json'] = Variable<String>(payloadJson.value);
+    }
+    if (fetchedAt.present) {
+      map['fetched_at'] = Variable<DateTime>(fetchedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('EpisodeSkipCacheCompanion(')
+          ..write('malId: $malId, ')
+          ..write('episodeNumber: $episodeNumber, ')
+          ..write('payloadJson: $payloadJson, ')
+          ..write('fetchedAt: $fetchedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $DownloadedEpisodesTable extends DownloadedEpisodes
     with TableInfo<$DownloadedEpisodesTable, DownloadedEpisode> {
   @override
@@ -2928,6 +3514,11 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $SubjectImageCacheTable(this);
   late final $MikanSubjectMappingsTable mikanSubjectMappings =
       $MikanSubjectMappingsTable(this);
+  late final $MalSubjectMappingsTable malSubjectMappings =
+      $MalSubjectMappingsTable(this);
+  late final $EpisodeSkipCacheTable episodeSkipCache = $EpisodeSkipCacheTable(
+    this,
+  );
   late final $DownloadedEpisodesTable downloadedEpisodes =
       $DownloadedEpisodesTable(this);
   @override
@@ -2941,6 +3532,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
     searchHistory,
     subjectImageCache,
     mikanSubjectMappings,
+    malSubjectMappings,
+    episodeSkipCache,
     downloadedEpisodes,
   ];
 }
@@ -4480,6 +5073,372 @@ typedef $$MikanSubjectMappingsTableProcessedTableManager =
       MikanSubjectMapping,
       PrefetchHooks Function()
     >;
+typedef $$MalSubjectMappingsTableCreateCompanionBuilder =
+    MalSubjectMappingsCompanion Function({
+      Value<int> subjectId,
+      Value<int?> malId,
+      required DateTime resolvedAt,
+    });
+typedef $$MalSubjectMappingsTableUpdateCompanionBuilder =
+    MalSubjectMappingsCompanion Function({
+      Value<int> subjectId,
+      Value<int?> malId,
+      Value<DateTime> resolvedAt,
+    });
+
+class $$MalSubjectMappingsTableFilterComposer
+    extends Composer<_$AppDatabase, $MalSubjectMappingsTable> {
+  $$MalSubjectMappingsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get subjectId => $composableBuilder(
+    column: $table.subjectId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get malId => $composableBuilder(
+    column: $table.malId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get resolvedAt => $composableBuilder(
+    column: $table.resolvedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$MalSubjectMappingsTableOrderingComposer
+    extends Composer<_$AppDatabase, $MalSubjectMappingsTable> {
+  $$MalSubjectMappingsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get subjectId => $composableBuilder(
+    column: $table.subjectId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get malId => $composableBuilder(
+    column: $table.malId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get resolvedAt => $composableBuilder(
+    column: $table.resolvedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$MalSubjectMappingsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $MalSubjectMappingsTable> {
+  $$MalSubjectMappingsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get subjectId =>
+      $composableBuilder(column: $table.subjectId, builder: (column) => column);
+
+  GeneratedColumn<int> get malId =>
+      $composableBuilder(column: $table.malId, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get resolvedAt => $composableBuilder(
+    column: $table.resolvedAt,
+    builder: (column) => column,
+  );
+}
+
+class $$MalSubjectMappingsTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $MalSubjectMappingsTable,
+          MalSubjectMapping,
+          $$MalSubjectMappingsTableFilterComposer,
+          $$MalSubjectMappingsTableOrderingComposer,
+          $$MalSubjectMappingsTableAnnotationComposer,
+          $$MalSubjectMappingsTableCreateCompanionBuilder,
+          $$MalSubjectMappingsTableUpdateCompanionBuilder,
+          (
+            MalSubjectMapping,
+            BaseReferences<
+              _$AppDatabase,
+              $MalSubjectMappingsTable,
+              MalSubjectMapping
+            >,
+          ),
+          MalSubjectMapping,
+          PrefetchHooks Function()
+        > {
+  $$MalSubjectMappingsTableTableManager(
+    _$AppDatabase db,
+    $MalSubjectMappingsTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$MalSubjectMappingsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$MalSubjectMappingsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$MalSubjectMappingsTableAnnotationComposer(
+                $db: db,
+                $table: table,
+              ),
+          updateCompanionCallback:
+              ({
+                Value<int> subjectId = const Value.absent(),
+                Value<int?> malId = const Value.absent(),
+                Value<DateTime> resolvedAt = const Value.absent(),
+              }) => MalSubjectMappingsCompanion(
+                subjectId: subjectId,
+                malId: malId,
+                resolvedAt: resolvedAt,
+              ),
+          createCompanionCallback:
+              ({
+                Value<int> subjectId = const Value.absent(),
+                Value<int?> malId = const Value.absent(),
+                required DateTime resolvedAt,
+              }) => MalSubjectMappingsCompanion.insert(
+                subjectId: subjectId,
+                malId: malId,
+                resolvedAt: resolvedAt,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$MalSubjectMappingsTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $MalSubjectMappingsTable,
+      MalSubjectMapping,
+      $$MalSubjectMappingsTableFilterComposer,
+      $$MalSubjectMappingsTableOrderingComposer,
+      $$MalSubjectMappingsTableAnnotationComposer,
+      $$MalSubjectMappingsTableCreateCompanionBuilder,
+      $$MalSubjectMappingsTableUpdateCompanionBuilder,
+      (
+        MalSubjectMapping,
+        BaseReferences<
+          _$AppDatabase,
+          $MalSubjectMappingsTable,
+          MalSubjectMapping
+        >,
+      ),
+      MalSubjectMapping,
+      PrefetchHooks Function()
+    >;
+typedef $$EpisodeSkipCacheTableCreateCompanionBuilder =
+    EpisodeSkipCacheCompanion Function({
+      required int malId,
+      required String episodeNumber,
+      required String payloadJson,
+      required DateTime fetchedAt,
+      Value<int> rowid,
+    });
+typedef $$EpisodeSkipCacheTableUpdateCompanionBuilder =
+    EpisodeSkipCacheCompanion Function({
+      Value<int> malId,
+      Value<String> episodeNumber,
+      Value<String> payloadJson,
+      Value<DateTime> fetchedAt,
+      Value<int> rowid,
+    });
+
+class $$EpisodeSkipCacheTableFilterComposer
+    extends Composer<_$AppDatabase, $EpisodeSkipCacheTable> {
+  $$EpisodeSkipCacheTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get malId => $composableBuilder(
+    column: $table.malId,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get episodeNumber => $composableBuilder(
+    column: $table.episodeNumber,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<DateTime> get fetchedAt => $composableBuilder(
+    column: $table.fetchedAt,
+    builder: (column) => ColumnFilters(column),
+  );
+}
+
+class $$EpisodeSkipCacheTableOrderingComposer
+    extends Composer<_$AppDatabase, $EpisodeSkipCacheTable> {
+  $$EpisodeSkipCacheTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get malId => $composableBuilder(
+    column: $table.malId,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get episodeNumber => $composableBuilder(
+    column: $table.episodeNumber,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<DateTime> get fetchedAt => $composableBuilder(
+    column: $table.fetchedAt,
+    builder: (column) => ColumnOrderings(column),
+  );
+}
+
+class $$EpisodeSkipCacheTableAnnotationComposer
+    extends Composer<_$AppDatabase, $EpisodeSkipCacheTable> {
+  $$EpisodeSkipCacheTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get malId =>
+      $composableBuilder(column: $table.malId, builder: (column) => column);
+
+  GeneratedColumn<String> get episodeNumber => $composableBuilder(
+    column: $table.episodeNumber,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<String> get payloadJson => $composableBuilder(
+    column: $table.payloadJson,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<DateTime> get fetchedAt =>
+      $composableBuilder(column: $table.fetchedAt, builder: (column) => column);
+}
+
+class $$EpisodeSkipCacheTableTableManager
+    extends
+        RootTableManager<
+          _$AppDatabase,
+          $EpisodeSkipCacheTable,
+          EpisodeSkipCacheData,
+          $$EpisodeSkipCacheTableFilterComposer,
+          $$EpisodeSkipCacheTableOrderingComposer,
+          $$EpisodeSkipCacheTableAnnotationComposer,
+          $$EpisodeSkipCacheTableCreateCompanionBuilder,
+          $$EpisodeSkipCacheTableUpdateCompanionBuilder,
+          (
+            EpisodeSkipCacheData,
+            BaseReferences<
+              _$AppDatabase,
+              $EpisodeSkipCacheTable,
+              EpisodeSkipCacheData
+            >,
+          ),
+          EpisodeSkipCacheData,
+          PrefetchHooks Function()
+        > {
+  $$EpisodeSkipCacheTableTableManager(
+    _$AppDatabase db,
+    $EpisodeSkipCacheTable table,
+  ) : super(
+        TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$EpisodeSkipCacheTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$EpisodeSkipCacheTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$EpisodeSkipCacheTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback:
+              ({
+                Value<int> malId = const Value.absent(),
+                Value<String> episodeNumber = const Value.absent(),
+                Value<String> payloadJson = const Value.absent(),
+                Value<DateTime> fetchedAt = const Value.absent(),
+                Value<int> rowid = const Value.absent(),
+              }) => EpisodeSkipCacheCompanion(
+                malId: malId,
+                episodeNumber: episodeNumber,
+                payloadJson: payloadJson,
+                fetchedAt: fetchedAt,
+                rowid: rowid,
+              ),
+          createCompanionCallback:
+              ({
+                required int malId,
+                required String episodeNumber,
+                required String payloadJson,
+                required DateTime fetchedAt,
+                Value<int> rowid = const Value.absent(),
+              }) => EpisodeSkipCacheCompanion.insert(
+                malId: malId,
+                episodeNumber: episodeNumber,
+                payloadJson: payloadJson,
+                fetchedAt: fetchedAt,
+                rowid: rowid,
+              ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ),
+      );
+}
+
+typedef $$EpisodeSkipCacheTableProcessedTableManager =
+    ProcessedTableManager<
+      _$AppDatabase,
+      $EpisodeSkipCacheTable,
+      EpisodeSkipCacheData,
+      $$EpisodeSkipCacheTableFilterComposer,
+      $$EpisodeSkipCacheTableOrderingComposer,
+      $$EpisodeSkipCacheTableAnnotationComposer,
+      $$EpisodeSkipCacheTableCreateCompanionBuilder,
+      $$EpisodeSkipCacheTableUpdateCompanionBuilder,
+      (
+        EpisodeSkipCacheData,
+        BaseReferences<
+          _$AppDatabase,
+          $EpisodeSkipCacheTable,
+          EpisodeSkipCacheData
+        >,
+      ),
+      EpisodeSkipCacheData,
+      PrefetchHooks Function()
+    >;
 typedef $$DownloadedEpisodesTableCreateCompanionBuilder =
     DownloadedEpisodesCompanion Function({
       Value<int> id,
@@ -4993,6 +5952,10 @@ class $AppDatabaseManager {
       $$SubjectImageCacheTableTableManager(_db, _db.subjectImageCache);
   $$MikanSubjectMappingsTableTableManager get mikanSubjectMappings =>
       $$MikanSubjectMappingsTableTableManager(_db, _db.mikanSubjectMappings);
+  $$MalSubjectMappingsTableTableManager get malSubjectMappings =>
+      $$MalSubjectMappingsTableTableManager(_db, _db.malSubjectMappings);
+  $$EpisodeSkipCacheTableTableManager get episodeSkipCache =>
+      $$EpisodeSkipCacheTableTableManager(_db, _db.episodeSkipCache);
   $$DownloadedEpisodesTableTableManager get downloadedEpisodes =>
       $$DownloadedEpisodesTableTableManager(_db, _db.downloadedEpisodes);
 }
