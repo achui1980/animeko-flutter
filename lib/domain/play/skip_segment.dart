@@ -185,12 +185,14 @@ class EpisodeSkipPlan {
     required Duration duration,
     required bool hasNextEpisode,
   }) {
-    if (chapters.isNotEmpty) {
-      final cPartThreshold = ending.end - const Duration(seconds: 1);
-      final hasStoryAfterEnding = chapters.any(
+    final cPartThreshold = ending.end - const Duration(seconds: 1);
+    final postEdChapters = chapters
+        .where((chapter) => chapter.start >= cPartThreshold)
+        .toList();
+    if (postEdChapters.isNotEmpty) {
+      final hasStoryAfterEnding = postEdChapters.any(
         (chapter) =>
             chapter.kind == MpvChapterKind.story &&
-            chapter.start >= cPartThreshold &&
             chapter.length >= const Duration(seconds: 15),
       );
       if (hasStoryAfterEnding) {
@@ -201,9 +203,11 @@ class EpisodeSkipPlan {
           : SkipAction.seekTo(ending.end, label: '跳过片尾');
     }
 
-    if (duration > Duration.zero &&
-        duration - ending.end > const Duration(seconds: 20)) {
-      return SkipAction.seekTo(ending.end, label: '跳过片尾');
+    if (duration > Duration.zero) {
+      final tail = duration - ending.end;
+      if (tail > const Duration(seconds: 20)) {
+        return SkipAction.seekTo(ending.end, label: '跳过片尾');
+      }
     }
 
     return hasNextEpisode

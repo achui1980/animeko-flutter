@@ -72,6 +72,18 @@ void main() {
           MpvChapterKind.ending,
           MpvChapterKind.previewOrSponsor,
         ]);
+
+        expect(
+          classifyMpvChapterTitle('Next Ep'),
+          MpvChapterKind.previewOrSponsor,
+        );
+        expect(
+          classifyMpvChapterTitle('下集预告'),
+          MpvChapterKind.previewOrSponsor,
+        );
+        expect(classifyMpvChapterTitle('下集'), MpvChapterKind.previewOrSponsor);
+        expect(classifyMpvChapterTitle('赞助'), MpvChapterKind.previewOrSponsor);
+        expect(classifyMpvChapterTitle('贊助'), MpvChapterKind.previewOrSponsor);
       },
     );
 
@@ -299,6 +311,40 @@ void main() {
             hasNextEpisode: true,
           ),
           const SkipAction.nextEpisode(label: '跳过片尾 · 下一集'),
+        );
+      },
+    );
+
+    test(
+      'falls back to tail duration check when chapters exist before ED but none start at or after ED end',
+      () {
+        const hybridPlan = EpisodeSkipPlan(
+          segments: [edSegment],
+          chapters: [
+            ParsedMpvChapter(
+              index: 0,
+              title: 'OP',
+              start: Duration.zero,
+              end: Duration(seconds: 90),
+              kind: MpvChapterKind.opening,
+            ),
+            ParsedMpvChapter(
+              index: 1,
+              title: 'Part A',
+              start: Duration(seconds: 90),
+              end: Duration(seconds: 1450),
+              kind: MpvChapterKind.story,
+            ),
+          ],
+        );
+
+        expect(
+          hybridPlan.resolveActionFor(
+            edSegment,
+            duration: const Duration(seconds: 1450),
+            hasNextEpisode: true,
+          ),
+          const SkipAction.seekTo(Duration(seconds: 1400), label: '跳过片尾'),
         );
       },
     );

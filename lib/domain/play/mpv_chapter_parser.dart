@@ -14,7 +14,7 @@ final RegExp _endingPattern = RegExp(
 );
 
 final RegExp _previewOrSponsorPattern = RegExp(
-  r'(?:^|\b)(preview|next\s*episode|pv|sponsor)(?:\b|$)|预告|預告|次回|提供',
+  r'(?:^|\b)(preview|next\s*ep(?:isode)?|pv|sponsor)(?:\b|$)|预告|預告|次回|下集|赞助|贊助|提供',
   caseSensitive: false,
 );
 
