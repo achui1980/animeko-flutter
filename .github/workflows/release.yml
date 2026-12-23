@@ -35,7 +35,7 @@ env:
 jobs:
   # ===== 发布前静态分析与单测门禁 =====
   verify:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -74,7 +74,7 @@ jobs:
   # ===== macOS 构建 =====
   build-macos:
     needs: [verify]
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     if: github.event.inputs.platform == 'macos' || github.event.inputs.platform == 'all' || github.event.inputs.platform == ''
     steps:
       - uses: actions/checkout@v4
