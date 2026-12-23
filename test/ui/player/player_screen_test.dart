@@ -25,6 +25,7 @@ import 'package:animeko_flutter/domain/download/local_file_playback_source.dart'
 import 'package:animeko_flutter/domain/media/media_registry.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/episode_play_controller.dart';
+import 'package:animeko_flutter/domain/play/episode_skip_controller.dart';
 import 'package:animeko_flutter/domain/play/skip_segment.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/domain/subject/subject_episode_progress_controller.dart';
@@ -416,6 +417,36 @@ class _NoopSkipCacheRepository implements SkipCacheRepository {
   ) async {}
 }
 
+class _RecordingSkipCacheRepository implements SkipCacheRepository {
+  final List<String> queriedEpisodeNumbers = <String>[];
+  int readMalIdCalls = 0;
+
+  @override
+  Future<MalLookupCacheEntry?> readMalId(int subjectId) async {
+    readMalIdCalls++;
+    return const MalLookupCacheEntry(malId: 52991);
+  }
+
+  @override
+  Future<void> saveMalId(int subjectId, int? malId) async {}
+
+  @override
+  Future<List<CloudSkipInterval>?> readSkipIntervals(
+    int malId,
+    String episodeNumber,
+  ) async {
+    queriedEpisodeNumbers.add(episodeNumber);
+    return const [];
+  }
+
+  @override
+  Future<void> saveSkipIntervals(
+    int malId,
+    String episodeNumber,
+    List<CloudSkipInterval> intervals,
+  ) async {}
+}
+
 void main() {
   const subjectId = 42;
   const subjectName = '葬送的芙莉莲';
@@ -495,6 +526,7 @@ void main() {
 
   Widget buildHarness({
     MergedEpisode initialEpisode = ep1,
+    List<MergedEpisode>? overrideEpisodes,
     List<MediaPlaybackSource>? overrideCandidatesForInitial,
     Future<Directory?> Function()? downloadsDirectoryProvider,
     SubtitleFilePicker? subtitleFilePicker,
@@ -504,8 +536,14 @@ void main() {
     BangumiEpisodeCollectionApi? bangumiEpisodeApi,
     DesktopWindowChannel? overrideDesktopWindowChannel,
     NowPlayingChannel? overrideNowPlayingChannel,
+    SkipCacheRepository? skipCacheRepository,
     bool pushAsRoute = false,
   }) {
+    final effectiveEpisodes = overrideEpisodes ?? allMerged;
+    final episodesToStub = <MergedEpisode>{
+      ...effectiveEpisodes,
+      initialEpisode,
+    };
     Widget buildPlayerWidget() => PlayerScreen(
       episode: initialEpisode,
       subjectId: subjectId,
@@ -545,7 +583,7 @@ void main() {
         ),
         anime4kShaderManagerProvider.overrideWithValue(anime4kManager),
         skipCacheRepositoryProvider.overrideWithValue(
-          const _NoopSkipCacheRepository(),
+          skipCacheRepository ?? const _NoopSkipCacheRepository(),
         ),
         lanCastProxyServerProvider.overrideWithValue(
           lanProxyServer ?? _FakeLanCastProxyServer(),
@@ -558,7 +596,7 @@ void main() {
         subjectEpisodesControllerProvider(
           subjectId: subjectId,
           subjectName: subjectName,
-        ).overrideWith(() => _StubSubjectEpisodesController(allMerged)),
+        ).overrideWith(() => _StubSubjectEpisodesController(effectiveEpisodes)),
         subjectMainEpisodesControllerProvider(
           subjectId: subjectId,
         ).overrideWith(() => _StubMainEpisodesController(bangumiEpisodes)),
@@ -568,7 +606,7 @@ void main() {
         downloadQueueControllerProvider.overrideWith(
           queueControllerFactory ?? _StubQueueController.new,
         ),
-        for (final ep in allMerged) ...[
+        for (final ep in episodesToStub) ...[
           episodePlayControllerProvider(
             episode: ep,
             subjectId: subjectId,
@@ -1875,6 +1913,235 @@ void main() {
 
         expect(find.textContaining('第02集'), findsOneWidget);
         expect(find.byKey(const Key('skip-segment-pill')), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'suppresses auto-skip when mini-player mode is active even with autoSkipOp enabled',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': true,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Avant', 'time': 0.0},
+          {'title': 'OP', 'time': 30.0},
+          {'title': 'Part A', 'time': 120.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Enter mini-player mode.
+        await tester.tap(find.byKey(const Key('mini-player-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(desktopWindowChannel.mini, isTrue);
+        expect(find.byType(MiniPlayerOverlay), findsOneWidget);
+
+        // Natural entry into OP must NOT auto-skip while in mini-player mode.
+        fakePlatform.emitPosition(const Duration(seconds: 29));
+        await tester.pump();
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(seconds: 31));
+        await tester.pump();
+
+        expect(fakePlatform.seeks, isEmpty);
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+        expect(find.byKey(const Key('skip-segment-pill')), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'autoSkipEd next-episode jump keeps undo pill across Episode 2 ticks and undo restores Episode 1 at originPosition without re-skipping',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': false,
+          'playback_pref_auto_skip_ed': true,
+          'playback_pref_auto_play_next': true,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Main', 'time': 0.0},
+          {'title': 'ED', 'time': 1330.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Natural entry into ED (1329s -> 1332s) auto-advances to Episode 2.
+        fakePlatform.emitPosition(const Duration(seconds: 1329));
+        await tester.pump();
+        fakePlatform.emitPosition(const Duration(seconds: 1332));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.textContaining('第02集'), findsOneWidget);
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+        expect(find.text('已自动跳过片尾'), findsOneWidget);
+
+        // Episode 2's initial 0:00 and 0:01 position ticks must NOT clear the undo pill.
+        fakePlatform.emitPosition(Duration.zero);
+        await tester.pump();
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+
+        fakePlatform.emitPosition(const Duration(seconds: 1));
+        await tester.pump();
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+
+        // Tapping undo switches back to Episode 1, seeks to 1332s, and suppresses ED re-skip.
+        fakePlatform.seeks.clear();
+        await tester.tap(find.byKey(const Key('skip-undo-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.textContaining('第01集'), findsOneWidget);
+        expect(find.byKey(const Key('skip-undo-pill')), findsNothing);
+        expect(fakePlatform.seeks, contains(const Duration(seconds: 1332)));
+
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(seconds: 1333));
+        await tester.pump();
+        fakePlatform.emitPosition(const Duration(seconds: 1335));
+        await tester.pump();
+        expect(fakePlatform.seeks, isEmpty);
+        expect(find.textContaining('第01集'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'wires PlayerBottomBar skipSegments + dynamic skipIntroLabel, and resolves OVA title to episodeNumber null while decimal recap resolves 12.5',
+      (tester) async {
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Avant', 'time': 0.0},
+          {'title': 'OP', 'time': 35.0},
+          {'title': 'Part A', 'time': 120.0},
+          {'title': 'ED', 'time': 1260.0},
+          {'title': 'C-Part', 'time': 1350.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        // Before chapters/OP resolve, skipSegments is empty and label is '跳过片头 +85s'.
+        var bottomBar = tester.widget<PlayerBottomBar>(
+          find.byType(PlayerBottomBar),
+        );
+        expect(bottomBar.skipSegments, isEmpty);
+        expect(bottomBar.skipIntroLabel, '跳过片头 +85s');
+
+        // Emit duration so chapters resolve: OP [35s..120s] (85s span) & ED [1260s..1350s].
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Before OP end (50s < 120s): label is '跳过片头' and skipSegments has OP + ED.
+        fakePlatform.emitPosition(const Duration(seconds: 50));
+        await tester.pump();
+        bottomBar = tester.widget<PlayerBottomBar>(
+          find.byType(PlayerBottomBar),
+        );
+        expect(bottomBar.skipSegments, hasLength(2));
+        expect(bottomBar.skipSegments.first.kind, SkipSegmentKind.opening);
+        expect(bottomBar.skipSegments.last.kind, SkipSegmentKind.ending);
+        expect(bottomBar.skipIntroLabel, '跳过片头');
+
+        // After OP end (125s >= 120s): label reverts to '跳过片头 +85s'.
+        fakePlatform.emitPosition(const Duration(seconds: 125));
+        await tester.pump();
+        bottomBar = tester.widget<PlayerBottomBar>(
+          find.byType(PlayerBottomBar),
+        );
+        expect(bottomBar.skipIntroLabel, '跳过片头 +85s');
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        // OVA episode at index 0 of source list must resolve episodeNumber: null (never '1').
+        const ovaEp = MergedEpisode(
+          sourceId: 'xifan',
+          episode: _TestEpisode('xifan', 'OVA 特别篇'),
+        );
+        final ovaSkipCache = _RecordingSkipCacheRepository();
+        fakePlatform = FakePlatformPlayer();
+        player = Player(platformPlayer: fakePlatform);
+
+        await tester.pumpWidget(
+          buildHarness(
+            initialEpisode: ovaEp,
+            overrideEpisodes: const [ovaEp, ep1, ep2],
+            skipCacheRepository: ovaSkipCache,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        final ovaContainer = ProviderScope.containerOf(
+          tester.element(find.byType(PlayerScreen)),
+        );
+        expect(
+          ovaContainer.exists(
+            episodeSkipControllerProvider(
+              subjectId: subjectId,
+              episodeNumber: null,
+            ),
+          ),
+          isTrue,
+        );
+        expect(
+          ovaContainer.exists(
+            episodeSkipControllerProvider(
+              subjectId: subjectId,
+              episodeNumber: '1',
+            ),
+          ),
+          isFalse,
+        );
+        expect(ovaSkipCache.readMalIdCalls, 0);
+        expect(ovaSkipCache.queriedEpisodeNumbers, isEmpty);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+
+        // Decimal episode '第12.5集' resolves episodeNumber: '12.5'.
+        const decimalEp = MergedEpisode(
+          sourceId: 'xifan',
+          episode: _TestEpisode('xifan', '第12.5集'),
+        );
+        final decimalSkipCache = _RecordingSkipCacheRepository();
+        fakePlatform = FakePlatformPlayer();
+        player = Player(platformPlayer: fakePlatform);
+
+        await tester.pumpWidget(
+          buildHarness(
+            initialEpisode: decimalEp,
+            overrideEpisodes: const [ep1, decimalEp],
+            skipCacheRepository: decimalSkipCache,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(decimalSkipCache.queriedEpisodeNumbers, ['12.5']);
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();
