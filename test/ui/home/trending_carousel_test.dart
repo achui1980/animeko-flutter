@@ -64,7 +64,14 @@ void main() {
     );
     await tester.pump();
 
-    await tester.tap(find.text('Foo'));
+    // CarouselView (enableSplash: true) stacks a full-card InkWell overlay
+    // sibling above the item content, so tap the item's Material card ancestor
+    // rather than the underlying Text leaf.
+    await tester.tap(
+      find
+          .ancestor(of: find.text('Foo'), matching: find.byType(Material))
+          .first,
+    );
     await tester.pump();
 
     expect(tapped?.id, 1);
