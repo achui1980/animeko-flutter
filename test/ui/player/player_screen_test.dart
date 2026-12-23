@@ -12,6 +12,7 @@ import 'package:animeko_flutter/data/play/desktop_window_channel.dart';
 import 'package:animeko_flutter/data/play/lan_cast_proxy_server.dart';
 import 'package:animeko_flutter/data/play/last_played_episode_storage.dart';
 import 'package:animeko_flutter/data/play/now_playing_channel.dart';
+import 'package:animeko_flutter/data/play/skip_cache_repository.dart';
 import 'package:animeko_flutter/data/play/watch_history_storage.dart';
 import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
 import 'package:animeko_flutter/data/subject/bangumi_episode_collection_api.dart';
@@ -24,6 +25,7 @@ import 'package:animeko_flutter/domain/download/local_file_playback_source.dart'
 import 'package:animeko_flutter/domain/media/media_registry.dart';
 import 'package:animeko_flutter/domain/media/media_source.dart';
 import 'package:animeko_flutter/domain/play/episode_play_controller.dart';
+import 'package:animeko_flutter/domain/play/skip_segment.dart';
 import 'package:animeko_flutter/domain/play/subject_episodes_controller.dart';
 import 'package:animeko_flutter/domain/subject/subject_episode_progress_controller.dart';
 import 'package:animeko_flutter/domain/subject/subject_main_episodes_controller.dart';
@@ -255,6 +257,7 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
   final List<String> preparedUrls = <String>[];
   final List<String> startedUrls = <String>[];
   final List<bool> buttonVisibilityCalls = <bool>[];
+  final List<int> seekCallsMs = <int>[];
   int clearPreparedCalls = 0;
 
   @override
@@ -280,7 +283,9 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
   Future<void> play() async {}
 
   @override
-  Future<void> seek(int positionMs) async {}
+  Future<void> seek(int positionMs) async {
+    seekCallsMs.add(positionMs);
+  }
 
   @override
   Future<void> setButtonFrame({
@@ -385,6 +390,30 @@ class _TestAnime4kShaderManager extends Anime4kShaderManager {
         '/fake/shaders/$file',
     ];
   }
+}
+
+class _NoopSkipCacheRepository implements SkipCacheRepository {
+  const _NoopSkipCacheRepository();
+
+  @override
+  Future<MalLookupCacheEntry?> readMalId(int subjectId) async =>
+      const MalLookupCacheEntry(malId: null);
+
+  @override
+  Future<void> saveMalId(int subjectId, int? malId) async {}
+
+  @override
+  Future<List<CloudSkipInterval>?> readSkipIntervals(
+    int malId,
+    String episodeNumber,
+  ) async => const [];
+
+  @override
+  Future<void> saveSkipIntervals(
+    int malId,
+    String episodeNumber,
+    List<CloudSkipInterval> intervals,
+  ) async {}
 }
 
 void main() {
@@ -515,6 +544,9 @@ void main() {
           overrideNowPlayingChannel ?? nowPlayingChannel,
         ),
         anime4kShaderManagerProvider.overrideWithValue(anime4kManager),
+        skipCacheRepositoryProvider.overrideWithValue(
+          const _NoopSkipCacheRepository(),
+        ),
         lanCastProxyServerProvider.overrideWithValue(
           lanProxyServer ?? _FakeLanCastProxyServer(),
         ),
@@ -1626,4 +1658,227 @@ void main() {
       await tester.pump();
     },
   );
+
+  group('Auto OP/ED detection and skipping', () {
+    testWidgets(
+      'displays floating skip pill on entering mpv OP chapter and seeks to OP end on tap',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': false,
+          'playback_pref_auto_skip_ed': false,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Avant', 'time': 0.0},
+          {'title': 'OP', 'time': 30.0},
+          {'title': 'Part A', 'time': 120.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // During Avant (10s), floating OP pill is NOT shown.
+        fakePlatform.emitPosition(const Duration(seconds: 10));
+        await tester.pump();
+        expect(find.byKey(const Key('skip-segment-pill')), findsNothing);
+
+        // Entering OP (31s) reveals floating '跳过片头' pill.
+        fakePlatform.emitPosition(const Duration(seconds: 31));
+        await tester.pump();
+        expect(find.byKey(const Key('skip-segment-pill')), findsOneWidget);
+        expect(find.text('跳过片头'), findsWidgets);
+
+        fakePlatform.seeks.clear();
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('skip-segment-pill')),
+            matching: find.text('跳过片头'),
+          ),
+        );
+        await tester.pump();
+
+        expect(fakePlatform.seeks, contains(const Duration(seconds: 120)));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'auto-skips OP when autoSkipOp is enabled and supports 5s undo without re-skipping',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': false,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Avant', 'time': 0.0},
+          {'title': 'OP', 'time': 30.0},
+          {'title': 'Part A', 'time': 120.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness());
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        fakePlatform.emitPosition(const Duration(seconds: 29));
+        await tester.pump();
+
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(seconds: 31));
+        await tester.pump();
+
+        expect(fakePlatform.seeks, [const Duration(seconds: 120)]);
+        expect(find.byKey(const Key('skip-undo-pill')), findsOneWidget);
+
+        // Tapping undo seeks back to 31s and suppresses re-skipping on subsequent OP ticks.
+        fakePlatform.seeks.clear();
+        await tester.tap(find.byKey(const Key('skip-undo-button')));
+        await tester.pump();
+        expect(fakePlatform.seeks, [const Duration(seconds: 31)]);
+
+        fakePlatform.seeks.clear();
+        fakePlatform.emitPosition(const Duration(seconds: 32));
+        await tester.pump();
+        expect(fakePlatform.seeks, isEmpty);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'preserves C-Part story chapter after ED instead of jumping past episode',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': false,
+          'playback_pref_auto_skip_ed': false,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'Main', 'time': 0.0},
+          {'title': 'ED', 'time': 1260.0},
+          {'title': 'C-Part', 'time': 1350.0},
+        ]);
+
+        await tester.pumpWidget(buildHarness(initialEpisode: ep1));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        fakePlatform.emitPosition(const Duration(seconds: 1265));
+        await tester.pump();
+
+        expect(find.byKey(const Key('skip-segment-pill')), findsOneWidget);
+        expect(find.text('跳过片尾'), findsOneWidget);
+
+        fakePlatform.seeks.clear();
+        await tester.tap(find.text('跳过片尾'));
+        await tester.pump();
+        expect(fakePlatform.seeks, [const Duration(seconds: 1350)]);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'keyboard S executes active ED next-episode action, resets on episode switch, and routes casting skip seeks to AirPlayCastChannel',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': true,
+          'playback_pref_auto_skip_ed': false,
+        });
+        fakePlatform.properties['chapter-list'] = jsonEncode([
+          {'title': 'OP', 'time': 30.0},
+          {'title': 'Main', 'time': 120.0},
+          {'title': 'ED', 'time': 1330.0},
+        ]);
+
+        await tester.pumpWidget(
+          buildHarness(
+            initialEpisode: ep1,
+            overrideCandidatesForInitial: const [
+              XifanPlaybackSource(url: 'https://cdn.example.com/ep1.m3u8'),
+            ],
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        fakePlatform.emitDuration(const Duration(seconds: 1420));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        // Activate AirPlay casting: autoSkipOp must NOT auto-skip while casting,
+        // and tapping the floating OP pill must seek via AirPlayCastChannel.
+        castChannel.controller.add(
+          const CastEvent(type: CastEventType.activated, deviceName: '客厅电视'),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        fakePlatform.seeks.clear();
+        castChannel.seekCallsMs.clear();
+        castChannel.controller.add(
+          const CastEvent(
+            type: CastEventType.progress,
+            positionMs: 31000,
+            durationMs: 1420000,
+            isPlaying: true,
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+        expect(fakePlatform.seeks, isEmpty);
+        expect(castChannel.seekCallsMs, isEmpty);
+        expect(find.byKey(const Key('skip-segment-pill')), findsOneWidget);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byKey(const Key('skip-segment-pill')),
+            matching: find.text('跳过片头'),
+          ),
+        );
+        await tester.pump();
+        expect(castChannel.seekCallsMs, [120000]);
+        expect(fakePlatform.seeks, isEmpty);
+
+        // Exit casting and enter ED without C-Part -> shows '跳过片尾 · 下一集';
+        // pressing keyboard S advances to 第02集 and clears the prompt.
+        castChannel.controller.add(
+          const CastEvent(
+            type: CastEventType.deactivated,
+            lastPositionMs: 1335000,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 20));
+
+        fakePlatform.emitPosition(const Duration(seconds: 1336));
+        await tester.pump();
+        expect(find.text('跳过片尾 · 下一集'), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        expect(find.textContaining('第02集'), findsOneWidget);
+        expect(find.byKey(const Key('skip-segment-pill')), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+  });
 }

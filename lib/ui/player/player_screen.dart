@@ -1,6 +1,5 @@
 // lib/ui/player/player_screen.dart
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart' show PointerHoverEvent;
@@ -28,6 +27,7 @@ import '../../app/theme/app_theme.dart';
 import '../../data/download/downloaded_episode_repository.dart';
 import '../../data/play/airplay_cast_channel.dart';
 import '../../data/play/anime4k_shader_manager.dart';
+import '../../data/play/aniskip_api.dart';
 import '../../data/play/desktop_window_channel.dart';
 import '../../data/play/lan_cast_proxy_server.dart';
 import '../../data/play/last_played_episode_storage.dart';
@@ -49,7 +49,10 @@ import '../../domain/play/cast_controller.dart';
 import '../../domain/play/cast_eligibility.dart';
 import '../../domain/play/cast_state.dart';
 import '../../domain/play/episode_play_controller.dart';
+import '../../domain/play/episode_skip_controller.dart';
 import '../../domain/play/episode_source_matcher.dart';
+import '../../domain/play/skip_prompt_engine.dart';
+import '../../domain/play/skip_segment.dart';
 import '../../domain/play/subject_episodes_controller.dart';
 import '../../domain/settings/playback_speed_controller.dart';
 import '../../domain/settings/proxy_settings_controller.dart';
@@ -67,6 +70,7 @@ import 'line_switch_sheet.dart';
 import 'mini_player_overlay.dart';
 import 'player_bottom_bar.dart';
 import 'player_top_bar.dart';
+import 'skip_segment_overlay_pill.dart';
 import 'track_switch_sheet.dart';
 
 /// Playback speed presets offered in the speed-selection menu.
@@ -74,9 +78,6 @@ const _playbackSpeeds = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
 /// Temporary speed applied while holding the video surface or Right Arrow.
 const _temporaryFastForwardRate = 3.0;
-
-/// Default intro skip offset when the media file carries no chapter markers.
-const _defaultSkipIntroOffset = Duration(seconds: 85);
 
 /// Minimum media duration before 85% progress triggers Bangumi auto-mark.
 const _minAutoMarkDuration = Duration(seconds: 60);
@@ -210,6 +211,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   final Set<String> _autoMarkedEpisodeKeys = <String>{};
   bool _isDisposing = false;
 
+  // --- Auto OP/ED skip prompt & undo state ---
+  final SkipPromptEngine _skipPromptEngine = SkipPromptEngine();
+  ActiveSkipPrompt? _activeSkipPrompt;
+  UndoSkipBanner? _undoSkipBanner;
+
   // --- LAN Cast Proxy & BT Live Telemetry ---
   final Map<MediaPlaybackSource, String> _cachedProxyUrls =
       <MediaPlaybackSource, String>{};
@@ -290,9 +296,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       _pushNowPlayingMetadata(force: true);
     });
     _positionSubscription = _player.stream.position.listen(_onPositionChanged);
-    _durationSubscription = _player.stream.duration.listen((_) {
+    _durationSubscription = _player.stream.duration.listen((duration) {
       if (_isDisposing || !mounted) return;
       _pushNowPlayingMetadata(force: true);
+      unawaited(_refreshMpvSkipChapters(duration));
     });
     _rateSubscription = _player.stream.rate.listen((_) {
       if (_isDisposing || !mounted) return;
@@ -403,12 +410,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       case NowPlayingRemoteActionType.seek:
         final positionMs = event.positionMs;
         if (positionMs != null) {
+          final target = Duration(milliseconds: positionMs);
+          _skipPromptEngine.onUserSeek(target);
           if (_isCasting) {
             unawaited(_castChannel.seek(positionMs));
           } else {
             unawaited(
               _player
-                  .seek(Duration(milliseconds: positionMs))
+                  .seek(target)
                   .then((_) => _pushNowPlayingMetadata(force: true)),
             );
           }
@@ -621,6 +630,80 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     return null;
   }
 
+  String? _currentNormalizedEpisodeNumber() {
+    final ep = _currentEpisode.episode;
+    if (ep is RssEpisode) {
+      return normalizeAniskipEpisodeNumber(ep.episodeNumber);
+    }
+    final parsed = parseMainEpisodeNumber(_currentEpisode.title);
+    if (parsed != null) {
+      return normalizeAniskipEpisodeNumber(parsed);
+    }
+    final episodes = _mergedEpisodes;
+    if (episodes != null) {
+      final sameSource = episodes
+          .where((e) => e.sourceId == _currentEpisode.sourceId)
+          .toList();
+      final currentIndex = sameSource.indexWhere(
+        (e) => e.title == _currentEpisode.title,
+      );
+      if (currentIndex != -1) {
+        return normalizeAniskipEpisodeNumber(currentIndex + 1);
+      }
+    }
+    return null;
+  }
+
+  ({int subjectId, String? episodeNumber}) get _skipProviderArgs => (
+    subjectId: widget.subjectId,
+    episodeNumber: _currentNormalizedEpisodeNumber(),
+  );
+
+  Future<void> _refreshMpvSkipChapters(Duration duration) async {
+    if (_isDisposing || !mounted || duration <= Duration.zero) return;
+    final args = _skipProviderArgs;
+    ref
+        .read(
+          episodeSkipControllerProvider(
+            subjectId: args.subjectId,
+            episodeNumber: args.episodeNumber,
+          ).notifier,
+        )
+        .updateDuration(duration);
+    try {
+      final dynamic platform = _player.platform;
+      final dynamic rawChapters = await platform.getProperty('chapter-list');
+      if (_isDisposing || !mounted || _skipProviderArgs != args) return;
+      ref
+          .read(
+            episodeSkipControllerProvider(
+              subjectId: args.subjectId,
+              episodeNumber: args.episodeNumber,
+            ).notifier,
+          )
+          .updateMpvChapters(rawChapters, duration: duration);
+    } catch (_) {
+      // Backend does not expose mpv properties (e.g. non-mpv platform).
+    }
+  }
+
+  void _executeSkipAction(SkipAction action) {
+    if (_isDisposing || !mounted) return;
+    switch (action.type) {
+      case SkipActionType.seekTo:
+        final target = action.targetPosition;
+        if (target == null) return;
+        _skipPromptEngine.onUserSeek(target);
+        if (_isCasting) {
+          unawaited(_castChannel.seek(target.inMilliseconds));
+        } else {
+          unawaited(_player.seek(target));
+        }
+      case SkipActionType.nextEpisode:
+        _playNextEpisode();
+    }
+  }
+
   Future<void> _syncEpisodeHistory({
     required MergedEpisode episode,
     int? positionMs,
@@ -696,6 +779,47 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final duration = _player.state.duration;
     _checkAutoMarkForProgress(position.inMilliseconds, duration.inMilliseconds);
     _pushNowPlayingMetadata(force: false);
+    _evaluateSkipTick(position: position, duration: duration);
+  }
+
+  void _evaluateSkipTick({
+    required Duration position,
+    required Duration duration,
+  }) {
+    if (_isDisposing || !mounted) return;
+    final args = _skipProviderArgs;
+    final plan = ref.read(
+      episodeSkipControllerProvider(
+        subjectId: args.subjectId,
+        episodeNumber: args.episodeNumber,
+      ),
+    );
+    final prefs =
+        ref.read(playbackPreferencesStorageProvider).value ?? _playbackPrefs;
+    if (prefs != null) {
+      _playbackPrefs = prefs;
+    }
+    final outcome = _skipPromptEngine.onPositionTick(
+      position: position,
+      duration: duration,
+      plan: plan,
+      autoSkipOp: prefs?.autoSkipOp ?? false,
+      autoSkipEd: prefs?.autoSkipEd ?? false,
+      autoPlayNext: prefs?.autoPlayNext ?? true,
+      hasNextEpisode: _adjacentEpisode(offset: 1) != null,
+      isCasting: _isCasting,
+      controlsVisible: _controlsVisible,
+    );
+    if (outcome.immediateCommand != null) {
+      _executeSkipAction(outcome.immediateCommand!);
+    }
+    if (_activeSkipPrompt != outcome.prompt ||
+        _undoSkipBanner != outcome.undoBanner) {
+      setState(() {
+        _activeSkipPrompt = outcome.prompt;
+        _undoSkipBanner = outcome.undoBanner;
+      });
+    }
   }
 
   void _checkAutoMarkForProgress(int positionMs, int durationMs) {
@@ -875,6 +999,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final target = _seekPreviewPosition;
     setState(() => _seekPreviewPosition = null);
     if (target != null) {
+      _skipPromptEngine.onUserSeek(target);
       unawaited(_player.seek(target));
     }
   }
@@ -946,82 +1071,53 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _skipIntro() async {
-    final position = _player.state.position;
-    final duration = _player.state.duration;
-    Duration? chapterTarget;
-    try {
-      final raw =
-          await (_player.platform as dynamic).getProperty('chapter-list')
-              as String?;
-      if (raw != null && raw.isNotEmpty) {
-        chapterTarget = _resolveChapterSkipTarget(raw, position);
-      }
-    } catch (_) {
-      // PlatformPlayer in tests or non-native backend without chapter-list.
-    }
+    if (_isDisposing || !mounted) return;
+    final castState = _isCasting ? ref.read(castControllerProvider) : null;
+    final position = _isCasting && (castState?.positionMs ?? 0) > 0
+        ? Duration(milliseconds: castState!.positionMs)
+        : _player.state.position;
+    final duration = _isCasting && (castState?.durationMs ?? 0) > 0
+        ? Duration(milliseconds: castState!.durationMs)
+        : _player.state.duration;
 
-    var target = chapterTarget ?? (position + _defaultSkipIntroOffset);
-    if (duration > Duration.zero && target > duration) {
-      target = duration;
-    }
-    if (target.isNegative) {
-      target = Duration.zero;
-    }
-    await _player.seek(target);
-  }
-
-  Duration? _resolveChapterSkipTarget(
-    String rawChapterListJson,
-    Duration currentPosition,
-  ) {
-    final decoded = jsonDecode(rawChapterListJson);
-    if (decoded is! List || decoded.length < 2) return null;
-    final chapters = <({String title, double timeSeconds})>[];
-    for (final item in decoded) {
-      if (item is Map) {
-        final time = item['time'];
-        if (time is num) {
-          chapters.add((
-            title: (item['title'] as Object?)?.toString() ?? '',
-            timeSeconds: time.toDouble(),
-          ));
-        }
-      }
-    }
-    if (chapters.length < 2) return null;
-    chapters.sort((a, b) => a.timeSeconds.compareTo(b.timeSeconds));
-
-    final currentSec = currentPosition.inMilliseconds / 1000.0;
-    var currentIdx = -1;
-    for (var i = 0; i < chapters.length; i++) {
-      if (chapters[i].timeSeconds <= currentSec + 0.5) {
-        currentIdx = i;
-      } else {
-        break;
-      }
-    }
-
-    final opPattern = RegExp(
-      r'(\b(op|opening|intro|avant)\b|片头|オープニング)',
-      caseSensitive: false,
+    final args = _skipProviderArgs;
+    var plan = ref.read(
+      episodeSkipControllerProvider(
+        subjectId: args.subjectId,
+        episodeNumber: args.episodeNumber,
+      ),
     );
-    if (currentIdx >= 0 && currentIdx + 1 < chapters.length) {
-      if (opPattern.hasMatch(chapters[currentIdx].title)) {
-        return Duration(
-          milliseconds: (chapters[currentIdx + 1].timeSeconds * 1000).round(),
-        );
-      }
-      if (currentIdx + 2 < chapters.length &&
-          opPattern.hasMatch(chapters[currentIdx + 1].title)) {
-        return Duration(
-          milliseconds: (chapters[currentIdx + 2].timeSeconds * 1000).round(),
-        );
-      }
-      return Duration(
-        milliseconds: (chapters[currentIdx + 1].timeSeconds * 1000).round(),
+    if (plan.opening == null && duration > Duration.zero) {
+      await _refreshMpvSkipChapters(duration);
+      if (_isDisposing || !mounted) return;
+      plan = ref.read(
+        episodeSkipControllerProvider(
+          subjectId: args.subjectId,
+          episodeNumber: args.episodeNumber,
+        ),
       );
     }
-    return null;
+
+    Duration target;
+    final op = plan.opening;
+    if (op != null && position < op.end) {
+      target = op.end;
+    } else {
+      target = position + Duration(seconds: plan.fallbackOpSpanSec);
+      if (duration > Duration.zero && target > duration) {
+        target = duration;
+      }
+      if (target.isNegative) {
+        target = Duration.zero;
+      }
+    }
+
+    _skipPromptEngine.onUserSeek(target);
+    if (_isCasting) {
+      await _castChannel.seek(target.inMilliseconds);
+    } else {
+      await _player.seek(target);
+    }
   }
 
   // --- Prev / Next episode switching ---
@@ -1061,10 +1157,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (!_isCasting && Platform.isMacOS) {
       unawaited(_castChannel.clearPreparedCast().catchError((_) {}));
     }
+    _skipPromptEngine.reset();
     setState(() {
       _currentEpisode = next;
       _hasAdvancedToNextEpisode = true;
       _subDelaySeconds = 0.0;
+      _activeSkipPrompt = null;
+      _undoSkipBanner = null;
       if (closeDrawer) _drawerOpen = false;
     });
     _pushNowPlayingMetadata(force: true);
@@ -1134,7 +1233,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _playNextEpisode();
         return KeyEventResult.handled;
       case LogicalKeyboardKey.keyS:
-        unawaited(_skipIntro());
+        final prompt = _activeSkipPrompt;
+        if (prompt != null) {
+          _skipPromptEngine.dismiss(prompt.segment.id);
+          setState(() => _activeSkipPrompt = null);
+          _executeSkipAction(prompt.action);
+        } else {
+          unawaited(_skipIntro());
+        }
         return KeyEventResult.handled;
       case LogicalKeyboardKey.keyM:
         unawaited(_toggleMute());
@@ -1172,7 +1278,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   Future<void> _seekBy(Duration delta) async {
     final target = _player.state.position + delta;
-    await _player.seek(target.isNegative ? Duration.zero : target);
+    final clamped = target.isNegative ? Duration.zero : target;
+    _skipPromptEngine.onUserSeek(clamped);
+    await _player.seek(clamped);
   }
 
   Future<void> _toggleFullscreen() async {
@@ -1451,7 +1559,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   void _retry() {
-    setState(() => _playbackError = null);
+    _skipPromptEngine.reset();
+    setState(() {
+      _playbackError = null;
+      _activeSkipPrompt = null;
+      _undoSkipBanner = null;
+    });
     _btStatsTimer?.cancel();
     _btStatsTimer = null;
     _btStats = null;
@@ -1665,6 +1778,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     await _configureProxy(source, playableUrl);
     await _configureDemuxerOptions(source);
     await _player.open(Media(playableUrl, httpHeaders: source.headers));
+    unawaited(_refreshMpvSkipChapters(_player.state.duration));
     final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
     _playbackPrefs = prefs;
     if (!_initialSpeedLoaded) {
@@ -2016,6 +2130,22 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           setState(() => _castIsPlaying = next.isPlaying);
         }
         _checkAutoMarkForProgress(next.positionMs, next.durationMs);
+        if (next.durationMs > 0) {
+          final castDuration = Duration(milliseconds: next.durationMs);
+          final args = _skipProviderArgs;
+          ref
+              .read(
+                episodeSkipControllerProvider(
+                  subjectId: args.subjectId,
+                  episodeNumber: args.episodeNumber,
+                ).notifier,
+              )
+              .updateDuration(castDuration);
+          _evaluateSkipTick(
+            position: Duration(milliseconds: next.positionMs),
+            duration: castDuration,
+          );
+        }
       } else if (previous?.status == CastStatus.casting &&
           next.status == CastStatus.idle) {
         _lastPreparedCastUrl = null;
@@ -2082,6 +2212,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         castableCandidate == null &&
         castState.status != CastStatus.casting;
 
+    final resolvedPrefs = ref.watch(playbackPreferencesStorageProvider).value;
+    if (resolvedPrefs != null) {
+      _playbackPrefs = resolvedPrefs;
+    }
     final downloadQueue =
         ref.watch(downloadQueueControllerProvider).value ??
         const <String, DownloadQueueItem>{};
@@ -2105,6 +2239,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           subjectMainEpisodesControllerProvider(subjectId: widget.subjectId),
         )
         .value;
+    final skipArgs = _skipProviderArgs;
+    final skipPlan = ref.watch(
+      episodeSkipControllerProvider(
+        subjectId: skipArgs.subjectId,
+        episodeNumber: skipArgs.episodeNumber,
+      ),
+    );
 
     final allSources = ref.watch(mediaSourcesProvider);
     final currentSourceBadge = sourceLabel(
@@ -2228,11 +2369,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       () => _castIsPlaying = !_castIsPlaying,
                                     );
                                   },
-                                  onSeek: (value) => unawaited(
-                                    ref
-                                        .read(airPlayCastChannelProvider)
-                                        .seek(value.inMilliseconds),
-                                  ),
+                                  onSeek: (value) {
+                                    _skipPromptEngine.onUserSeek(value);
+                                    unawaited(
+                                      ref
+                                          .read(airPlayCastChannelProvider)
+                                          .seek(value.inMilliseconds),
+                                    );
+                                  },
                                   onPreviousEpisode: hasPrevEpisode
                                       ? _playPreviousEpisode
                                       : null,
@@ -2405,11 +2549,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                   stream: _player.stream.duration,
                                   initialData: _player.state.duration,
                                   builder: (context, durationSnapshot) {
+                                    final currentPosition =
+                                        positionSnapshot.data ?? Duration.zero;
+                                    final skipIntroLabel =
+                                        skipPlan.opening != null &&
+                                            currentPosition <
+                                                skipPlan.opening!.end
+                                        ? '跳过片头'
+                                        : '跳过片头 +${skipPlan.fallbackOpSpanSec}s';
                                     return PlayerBottomBar(
                                       isPlaying: playingSnapshot.data ?? false,
-                                      position:
-                                          positionSnapshot.data ??
-                                          Duration.zero,
+                                      position: currentPosition,
                                       duration:
                                           durationSnapshot.data ??
                                           Duration.zero,
@@ -2421,7 +2571,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                           ? _playNextEpisode
                                           : null,
                                       onSkipIntro: _skipIntro,
-                                      onSeek: _player.seek,
+                                      onSeek: (target) {
+                                        _skipPromptEngine.onUserSeek(target);
+                                        unawaited(_player.seek(target));
+                                      },
+                                      skipSegments: skipPlan.segments,
+                                      skipIntroLabel: skipIntroLabel,
                                       showVolumeControl: isDesktopPlatform(),
                                       volume: _volume * 100.0,
                                       isMuted: _isMuted,
@@ -2553,6 +2708,49 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                 );
                               },
                             );
+                          },
+                        ),
+                      ),
+                    if (!_isMiniPlayer &&
+                        (_undoSkipBanner != null ||
+                            (_activeSkipPrompt != null &&
+                                (_controlsVisible ||
+                                    _activeSkipPrompt!.isVisible))))
+                      AnimatedPositioned(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        right: 24,
+                        bottom: _controlsVisible ? 96 : 28,
+                        child: SkipSegmentOverlayPill(
+                          prompt: _activeSkipPrompt == null
+                              ? null
+                              : ActiveSkipPrompt(
+                                  segment: _activeSkipPrompt!.segment,
+                                  action: _activeSkipPrompt!.action,
+                                  isVisible:
+                                      _controlsVisible ||
+                                      _activeSkipPrompt!.isVisible,
+                                ),
+                          undoBanner: _undoSkipBanner,
+                          onSkip: () {
+                            final prompt = _activeSkipPrompt;
+                            if (prompt == null) return;
+                            _skipPromptEngine.dismiss(prompt.segment.id);
+                            setState(() => _activeSkipPrompt = null);
+                            _executeSkipAction(prompt.action);
+                          },
+                          onDismiss: () {
+                            final prompt = _activeSkipPrompt;
+                            if (prompt == null) return;
+                            _skipPromptEngine.dismiss(prompt.segment.id);
+                            setState(() => _activeSkipPrompt = null);
+                          },
+                          onUndo: () {
+                            final cmd = _skipPromptEngine.undo();
+                            setState(() => _undoSkipBanner = null);
+                            if (cmd != null) {
+                              _executeSkipAction(cmd);
+                            }
                           },
                         ),
                       ),
