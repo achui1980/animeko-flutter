@@ -71,6 +71,37 @@ void main() {
       await tester.pumpAndSettle();
       expect(storage.autoPlayNext, isFalse);
 
+      // Toggle auto-skip OP and auto-skip ED on.
+      expect(storage.autoSkipOp, isFalse);
+      expect(storage.autoSkipEd, isFalse);
+      expect(find.text('自动跳过片头 (OP)'), findsOneWidget);
+      expect(find.text('识别到片头区间时自动跳过（关闭时显示浮动跳过按钮）'), findsOneWidget);
+      expect(find.text('自动跳过片尾 (ED)'), findsOneWidget);
+      expect(find.text('自动跳过片尾并智能保留片尾彩蛋（C-Part）'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('settings-auto-skip-op')));
+      await tester.pumpAndSettle();
+      expect(storage.autoSkipOp, isTrue);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.byKey(const Key('settings-auto-skip-op')),
+            )
+            .value,
+        isTrue,
+      );
+
+      await tester.tap(find.byKey(const Key('settings-auto-skip-ed')));
+      await tester.pumpAndSettle();
+      expect(storage.autoSkipEd, isTrue);
+      expect(
+        tester
+            .widget<SwitchListTile>(
+              find.byKey(const Key('settings-auto-skip-ed')),
+            )
+            .value,
+        isTrue,
+      );
+
       // Toggle 85% auto-mark Bangumi watched off.
       await tester.tap(
         find.widgetWithText(SwitchListTile, '自动同步 Bangumi 看过状态'),
@@ -131,7 +162,8 @@ void main() {
       await tester.pumpAndSettle();
 
       final anime4kTile = find.byKey(const Key('settings-anime4k-tile'));
-      await tester.scrollUntilVisible(anime4kTile, 120);
+      await tester.ensureVisible(anime4kTile);
+      await tester.pumpAndSettle();
       expect(anime4kTile, findsOneWidget);
       expect(find.text('Anime4K 实时超分默认档位'), findsOneWidget);
       expect(find.text(Anime4kPreset.off.label), findsOneWidget);
@@ -188,7 +220,8 @@ void main() {
       final subtitleTile = find.byKey(
         const Key('settings-subtitle-style-tile'),
       );
-      await tester.scrollUntilVisible(subtitleTile, 120);
+      await tester.ensureVisible(subtitleTile);
+      await tester.pumpAndSettle();
       expect(subtitleTile, findsOneWidget);
       expect(find.textContaining('62'), findsOneWidget);
 

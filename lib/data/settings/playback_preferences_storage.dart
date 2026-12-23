@@ -5,6 +5,9 @@ part 'playback_preferences_storage.g.dart';
 
 const _defaultSpeedKey = 'playback_pref_default_speed';
 const _autoPlayNextKey = 'playback_pref_auto_play_next';
+const _autoSkipOpKey = 'playback_pref_auto_skip_op';
+const _autoSkipEdKey = 'playback_pref_auto_skip_ed';
+const _subjectOpSpanPrefix = 'playback_pref_op_span_';
 const _autoMarkWatchedKey = 'playback_pref_auto_mark_watched';
 const _preferredResolutionKey = 'playback_pref_resolution';
 const _preferredSubtitleLangKey = 'playback_pref_subtitle_lang';
@@ -194,6 +197,48 @@ class PlaybackPreferencesStorage {
 
   Future<void> setAutoPlayNext(bool enabled) async {
     await _prefs.setBool(_autoPlayNextKey, enabled);
+  }
+
+  /// Whether to automatically skip detected opening (OP) segments
+  /// (defaults to `false`).
+  bool get autoSkipOp => getAutoSkipOp();
+
+  bool getAutoSkipOp() {
+    final raw = _prefs.get(_autoSkipOpKey);
+    return raw is bool ? raw : false;
+  }
+
+  Future<void> setAutoSkipOp(bool enabled) async {
+    await _prefs.setBool(_autoSkipOpKey, enabled);
+  }
+
+  /// Whether to automatically skip detected ending (ED) segments while
+  /// preserving post-credits C-Part scenes (defaults to `false`).
+  bool get autoSkipEd => getAutoSkipEd();
+
+  bool getAutoSkipEd() {
+    final raw = _prefs.get(_autoSkipEdKey);
+    return raw is bool ? raw : false;
+  }
+
+  Future<void> setAutoSkipEd(bool enabled) async {
+    await _prefs.setBool(_autoSkipEdKey, enabled);
+  }
+
+  /// Returns the remembered OP duration in seconds for [subjectId] (defaults to
+  /// `85`, clamped to `30..180`).
+  int getSubjectOpSpanSec(int subjectId) {
+    final raw = _prefs.get('$_subjectOpSpanPrefix$subjectId');
+    if (raw is int) return raw.clamp(30, 180);
+    return 85;
+  }
+
+  /// Persists the OP duration in seconds for [subjectId] (clamped to `30..180`).
+  Future<void> setSubjectOpSpanSec(int subjectId, int seconds) async {
+    await _prefs.setInt(
+      '$_subjectOpSpanPrefix$subjectId',
+      seconds.clamp(30, 180),
+    );
   }
 
   /// Whether reaching 85% playback progress automatically marks the episode as

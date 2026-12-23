@@ -283,4 +283,58 @@ void main() {
       },
     );
   });
+
+  group('autoSkipOp, autoSkipEd, and per-subject OP span', () {
+    test(
+      'defaults autoSkipOp/Ed to false and subject OP span to 85s',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PlaybackPreferencesStorage(prefs);
+
+        expect(storage.autoSkipOp, isFalse);
+        expect(storage.getAutoSkipOp(), isFalse);
+        expect(storage.autoSkipEd, isFalse);
+        expect(storage.getAutoSkipEd(), isFalse);
+        expect(storage.getSubjectOpSpanSec(400602), 85);
+
+        await storage.setAutoSkipOp(true);
+        await storage.setAutoSkipEd(true);
+        await storage.setSubjectOpSpanSec(400602, 92);
+        expect(storage.autoSkipOp, isTrue);
+        expect(storage.getAutoSkipOp(), isTrue);
+        expect(storage.autoSkipEd, isTrue);
+        expect(storage.getAutoSkipEd(), isTrue);
+        expect(storage.getSubjectOpSpanSec(400602), 92);
+        expect(storage.getSubjectOpSpanSec(999999), 85);
+
+        // Clamps out-of-range OP spans to 30..180s.
+        await storage.setSubjectOpSpanSec(400602, 10);
+        expect(storage.getSubjectOpSpanSec(400602), 30);
+        await storage.setSubjectOpSpanSec(400602, 400);
+        expect(storage.getSubjectOpSpanSec(400602), 180);
+      },
+    );
+
+    test(
+      'clamps out-of-range raw stored OP span and falls back on corrupted types',
+      () async {
+        SharedPreferences.setMockInitialValues({
+          'playback_pref_auto_skip_op': 'not-a-bool',
+          'playback_pref_auto_skip_ed': 1,
+          'playback_pref_op_span_101': 5,
+          'playback_pref_op_span_102': 999,
+          'playback_pref_op_span_103': 'not-an-int',
+        });
+        final prefs = await SharedPreferences.getInstance();
+        final storage = PlaybackPreferencesStorage(prefs);
+
+        expect(storage.autoSkipOp, isFalse);
+        expect(storage.autoSkipEd, isFalse);
+        expect(storage.getSubjectOpSpanSec(101), 30);
+        expect(storage.getSubjectOpSpanSec(102), 180);
+        expect(storage.getSubjectOpSpanSec(103), 85);
+      },
+    );
+  });
 }

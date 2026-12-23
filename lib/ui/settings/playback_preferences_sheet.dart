@@ -257,6 +257,8 @@ class _PlaybackPreferencesSectionState
 
     final speedLabel = formatPlaybackSpeedLabel(storage?.defaultSpeed ?? 1.0);
     final autoPlayNext = storage?.autoPlayNext ?? true;
+    final autoSkipOp = storage?.autoSkipOp ?? false;
+    final autoSkipEd = storage?.autoSkipEd ?? false;
     final autoMarkWatched = storage?.autoMarkWatched ?? true;
     final resolutionLabel = formatPreferredResolutionLabel(
       storage?.preferredResolution ?? '1080p',
@@ -287,6 +289,30 @@ class _PlaybackPreferencesSectionState
           onChanged: storage != null
               ? (enabled) async {
                   await storage.setAutoPlayNext(enabled);
+                  if (mounted) setState(() {});
+                }
+              : null,
+        ),
+        SwitchListTile(
+          key: const Key('settings-auto-skip-op'),
+          title: const Text('自动跳过片头 (OP)'),
+          subtitle: const Text('识别到片头区间时自动跳过（关闭时显示浮动跳过按钮）'),
+          value: autoSkipOp,
+          onChanged: storage != null
+              ? (enabled) async {
+                  await storage.setAutoSkipOp(enabled);
+                  if (mounted) setState(() {});
+                }
+              : null,
+        ),
+        SwitchListTile(
+          key: const Key('settings-auto-skip-ed'),
+          title: const Text('自动跳过片尾 (ED)'),
+          subtitle: const Text('自动跳过片尾并智能保留片尾彩蛋（C-Part）'),
+          value: autoSkipEd,
+          onChanged: storage != null
+              ? (enabled) async {
+                  await storage.setAutoSkipEd(enabled);
                   if (mounted) setState(() {});
                 }
               : null,
