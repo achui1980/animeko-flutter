@@ -1,9 +1,10 @@
 # AGENTS.md
 
-Flutter port of **Animeko** (formerly Ani), a Bangumi-backed anime tracking/streaming
-app. The original is Kotlin Multiplatform + Compose Multiplatform; this repo is a
-from-scratch Flutter rewrite, currently targeting **macOS desktop only** (Phase 1).
-The KMP app is not in this repo — don't go looking for it here.
+Flutter port of **Animeko** (formerly Ani, packaged as **AniMeow**), a Bangumi-backed
+anime tracking/streaming app. The original is Kotlin Multiplatform + Compose
+Multiplatform; this repo is a from-scratch Flutter rewrite supporting **macOS,
+Windows, Android, and iOS** (release builds ship macOS DMG, Windows zip, and
+split-ABI Android APKs). The KMP app is not in this repo — don't go looking for it here.
 
 Design/planning docs for *why* things are built this way live in
 `docs/superpowers/specs/` and `docs/superpowers/plans/` (dated markdown files).
@@ -31,31 +32,37 @@ but the SDK binary itself still needs to be consistent across shells.
 ```bash
 flutter pub get              # install deps (run after pulling or editing pubspec.yaml)
 flutter run -d macos         # launch the app locally (entry: lib/main.dart re-exports lib/app/main.dart)
-flutter test                 # full suite: ~359 tests, ~20s
+flutter test                 # full unit & widget test suite
 flutter test test/path/to/foo_test.dart   # single file
 flutter test --plain-name "some test name"  # single test by name
-flutter analyze              # static analysis; must be clean of errors (infos are pre-existing/ok)
-dart format lib test         # formatting
+flutter analyze              # static analysis (strict zero-issue workspace)
+dart format lib test         # formatting (CI enforces formatting on changed non-generated Dart files)
 dart run build_runner build --delete-conflicting-outputs   # regenerate *.g.dart (see below)
 dart run build_runner watch --delete-conflicting-outputs   # codegen watch mode while iterating
-./scripts/build_macos.sh     # pub get + codegen + release .app
+./scripts/check_version_sync.sh  # verify pubspec.yaml version matches kCurrentAppVersion
+./scripts/build_macos.sh     # pub get + codegen + release .app (bundles rqbit if installed)
 ./tools/build_dmg.sh         # the above + DMG via create-dmg
 ```
 
-`flutter analyze` + `flutter test` are the gates — run both before considering work
-done. `.github/workflows/release.yml` only builds/publishes release artifacts (on `v*`
-tags or manual dispatch); it does not check PRs, so nothing catches a regression for you.
+`flutter analyze` + `flutter test` are the local completion gates — run both before
+considering work done. `.github/workflows/ci.yml` enforces version sync, codegen,
+formatting on changed non-generated Dart files, shell script syntax (`bash -n`),
+zero-issue `flutter analyze`, and `flutter test` on `main` pushes and PRs.
+`.github/workflows/release.yml` builds and publishes macOS DMG, Windows zip, and
+Android APKs on `v*` tags or manual dispatch.
 
-## External tools (Homebrew) — not in pubspec
+## External tools (Homebrew) — local macOS dev
 
-`flutter pub get` does not get you a runnable app:
+`flutter pub get` alone does not give you a full local macOS build:
 
 - `brew install cocoapods` — `flutter run/build macos` needs `pod` to resolve plugin pods.
 - `brew install rqbit` — `lib/data/torrent/rqbit_engine.dart` spawns `rqbit` as a sidecar
-  process resolved from `PATH` (`_rqbitBinaryPath()` is still a TODO placeholder returning
-  the bare name). Without it the app runs fine but every BT/magnet media source fails;
-  non-BT sources are unaffected. macOS App Sandbox is deliberately off so this
-  `Process.start` is allowed, and rqbit's loopback traffic bypasses the app proxy.
+  process. `RqbitEngine.resolveBinaryPath` checks `ANIMEKO_RQBIT_PATH`, a bundled binary
+  (`Contents/Resources/rqbit` on macOS or beside the executable on Windows), `PATH`, and
+  common install locations (`/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin`). Release
+  builds bundle `rqbit` automatically; local `flutter run` needs it installed locally (without
+  it the app runs fine, only BT/magnet media sources fail). macOS App Sandbox is deliberately
+  off so `Process.start` is allowed, and rqbit's loopback traffic bypasses the app proxy.
 - `brew install create-dmg` — only `tools/build_dmg.sh` and the release workflow need it.
 
 media_kit's libmpv arrives through the `media_kit_libs_video` pod — there is no
@@ -63,9 +70,8 @@ media_kit's libmpv arrives through the `media_kit_libs_video` pod — there is n
 
 ## Codegen — you WILL need this
 
-Generated `*.g.dart` files are checked into `lib/` alongside their sources
-(41+ files as of writing). If you add/edit any of the following, you must
-regenerate before the code will compile or the change will take effect:
+Generated `*.g.dart` files are checked into `lib/` alongside their sources.
+If you add/edit any of the following, regenerate before compiling or testing:
 
 - Any `@riverpod` annotated function/class (riverpod_generator) — every provider
   file has `part 'foo.g.dart';` at the top.
@@ -90,18 +96,17 @@ lib/
   domain/    UseCase/controller logic (Riverpod providers), business rules
   data/      Repository impls, hand-written dio API clients, Drift DB, shared_preferences/secure_storage wrappers
   platform/  platform-specific glue (browser launching, platform info)
-  ui/        widgets/screens, one subdir per feature (auth, home, player, schedule, search, settings, shell, subject, collection, common)
+  ui/        widgets/screens, one subdir per feature (auth, collection, common, download, home, player, rankings, schedule, search, settings, shell, subject)
 ```
 
 `test/` mirrors this tree 1:1 (e.g. `lib/domain/auth/auth_controller.dart` ↔
 `test/domain/auth/auth_controller_test.dart`) — put new tests in the matching path.
 
-**`domain/` is intended to stay pure Dart (no `package:flutter` imports)** so
-business logic is unit-testable without widget test scaffolding. Two existing
-files (`domain/settings/seed_color_controller.dart`,
-`domain/settings/theme_mode_controller.dart`) are exceptions because they need
-`Color`/`ThemeMode` types — don't use that as precedent to import flutter
-elsewhere in domain/.
+**Keep new `domain/` files pure Dart (no `package:flutter` imports)** so business
+logic stays unit-testable without widget test scaffolding. Three existing files
+(`domain/settings/seed_color_controller.dart`, `domain/settings/theme_mode_controller.dart`,
+`domain/auth/auth_gate.dart`) are narrow exceptions for `Color`, `ThemeMode`, and
+`BuildContext`.
 
 There is **no OpenAPI-generated client** despite some doc comments mentioning
 "the OpenAPI spec" (e.g. `lib/data/home/home_recommendations_api.dart`) — all
