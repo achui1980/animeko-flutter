@@ -1,6 +1,8 @@
 // lib/ui/player/player_bottom_bar.dart
 import 'dart:async';
 
+import 'package:animeko_flutter/domain/play/skip_segment.dart';
+import 'package:animeko_flutter/ui/player/skip_segment_slider_track.dart';
 import 'package:flutter/material.dart';
 
 import '../../data/settings/playback_preferences_storage.dart';
@@ -50,6 +52,8 @@ class PlayerBottomBar extends StatefulWidget {
     this.anime4kPreset = Anime4kPreset.off,
     this.onAnime4kTap,
     this.onMoreMenuVisibilityChanged,
+    this.skipSegments = const [],
+    this.skipIntroLabel,
   });
 
   final bool isPlaying;
@@ -84,6 +88,8 @@ class PlayerBottomBar extends StatefulWidget {
   final Anime4kPreset anime4kPreset;
   final VoidCallback? onAnime4kTap;
   final ValueChanged<bool>? onMoreMenuVisibilityChanged;
+  final List<SkipSegment> skipSegments;
+  final String? skipIntroLabel;
 
   static String fitLabel(BoxFit fit) => switch (fit) {
     BoxFit.cover => '铺满裁切',
@@ -555,6 +561,13 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
             );
 
+            final resolvedWideSkipLabel = widget.skipIntroLabel ?? '跳过片头 +85s';
+            final resolvedCompactSkipLabel =
+                RegExp(
+                  r'\+\d+s$',
+                ).firstMatch(resolvedWideSkipLabel)?.group(0) ??
+                (widget.skipIntroLabel == '跳过片头' ? '跳过' : '+85s');
+
             final leftCluster = <Widget>[
               IconButton(
                 icon: const Icon(Icons.skip_previous_rounded),
@@ -589,7 +602,7 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
               ],
               const SizedBox(width: 4),
               Tooltip(
-                message: '跳过片头 +85s (S)',
+                message: '$resolvedWideSkipLabel (S)',
                 child: TextButton(
                   key: const Key('skip-intro-button'),
                   onPressed: widget.onSkipIntro,
@@ -608,7 +621,7 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   ),
                   child: Text(
-                    isWide ? '跳过片头 +85s' : '+85s',
+                    isWide ? resolvedWideSkipLabel : resolvedCompactSkipLabel,
                     style: const TextStyle(
                       fontSize: 12,
                       fontWeight: FontWeight.w600,
@@ -732,7 +745,11 @@ class _PlayerBottomBarState extends State<PlayerBottomBar> {
                       Expanded(
                         child: SliderTheme(
                           data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
+                            trackHeight: 4,
+                            trackShape: SkipSegmentSliderTrackShape(
+                              segments: widget.skipSegments,
+                              duration: widget.duration,
+                            ),
                             thumbShape: const RoundSliderThumbShape(
                               enabledThumbRadius: 6,
                             ),

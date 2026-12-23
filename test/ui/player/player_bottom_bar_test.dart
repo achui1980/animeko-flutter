@@ -2,8 +2,10 @@
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:animeko_flutter/data/settings/playback_preferences_storage.dart';
+import 'package:animeko_flutter/domain/play/skip_segment.dart';
 import 'package:animeko_flutter/ui/download/download_badge_button.dart';
 import 'package:animeko_flutter/ui/player/player_bottom_bar.dart';
+import 'package:animeko_flutter/ui/player/skip_segment_slider_track.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -39,6 +41,8 @@ void main() {
     bool isMiniPlayer = false,
     Anime4kPreset anime4kPreset = Anime4kPreset.off,
     VoidCallback? onAnime4kTap,
+    List<SkipSegment> skipSegments = const [],
+    String? skipIntroLabel,
   }) {
     return MaterialApp(
       home: Scaffold(
@@ -76,6 +80,8 @@ void main() {
             isMiniPlayer: isMiniPlayer,
             anime4kPreset: anime4kPreset,
             onAnime4kTap: onAnime4kTap,
+            skipSegments: skipSegments,
+            skipIntroLabel: skipIntroLabel,
           ),
         ),
       ),
@@ -411,6 +417,68 @@ void main() {
       await tester.tap(find.byKey(const Key('more-action-anime4k')));
       await tester.pumpAndSettle();
       expect(anime4kTapped, isTrue);
+    },
+  );
+
+  testWidgets('wires SkipSegmentSliderTrackShape and custom skipIntroLabel', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      buildBar(
+        duration: const Duration(minutes: 24),
+        onSkipIntro: () {},
+        skipIntroLabel: '跳过片头',
+        skipSegments: const [
+          SkipSegment(
+            id: 'op',
+            kind: SkipSegmentKind.opening,
+            source: SkipSegmentSource.mpvChapter,
+            start: Duration(seconds: 30),
+            end: Duration(seconds: 120),
+            canAutoSkip: true,
+          ),
+          SkipSegment(
+            id: 'ed',
+            kind: SkipSegmentKind.ending,
+            source: SkipSegmentSource.aniskip,
+            start: Duration(seconds: 1310),
+            end: Duration(seconds: 1400),
+            canAutoSkip: true,
+          ),
+        ],
+      ),
+    );
+
+    expect(find.text('跳过片头'), findsOneWidget);
+    expect(find.byTooltip('跳过片头 (S)'), findsOneWidget);
+    final sliderTheme = tester.widget<SliderTheme>(
+      find.byType(SliderTheme).last,
+    );
+    expect(sliderTheme.data.trackShape, isA<SkipSegmentSliderTrackShape>());
+  });
+
+  testWidgets(
+    'derives compact skipIntroLabel for dynamic +Ns and chapter 跳过片头 labels',
+    (tester) async {
+      tester.view.physicalSize = const Size(480, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        buildBar(onSkipIntro: () {}, skipIntroLabel: '跳过片头 +90s'),
+      );
+      expect(find.text('+90s'), findsOneWidget);
+      expect(find.byTooltip('跳过片头 +90s (S)'), findsOneWidget);
+
+      await tester.pumpWidget(
+        buildBar(onSkipIntro: () {}, skipIntroLabel: '跳过片头'),
+      );
+      expect(find.text('跳过'), findsOneWidget);
+      expect(find.byTooltip('跳过片头 (S)'), findsOneWidget);
     },
   );
 }
