@@ -34,6 +34,19 @@ const mediaSourceCatalog = <MediaSourceDescriptor>[
   ),
 ];
 
+/// Returns true on desktop platforms where the external `rqbit` sidecar binary
+/// can be spawned (`Process.start`).
+bool supportsDesktopTorrentSidecar(String os) =>
+    os == 'macos' || os == 'windows' || os == 'linux';
+
+/// Filters [mediaSourceCatalog] to sources supported on [os].
+List<MediaSourceDescriptor> mediaSourceCatalogForOs(String os) {
+  if (supportsDesktopTorrentSidecar(os)) return mediaSourceCatalog;
+  return mediaSourceCatalog
+      .where((descriptor) => descriptor.id != 'mikan')
+      .toList(growable: false);
+}
+
 class MediaSourcePreferences {
   MediaSourcePreferences({
     required List<String> orderedSourceIds,
@@ -42,6 +55,8 @@ class MediaSourcePreferences {
        disabledSourceIds = Set.unmodifiable(disabledSourceIds);
   final List<String> orderedSourceIds;
   final Set<String> disabledSourceIds;
+
+  bool isEnabled(String id) => !disabledSourceIds.contains(id);
 
   factory MediaSourcePreferences.defaults() => MediaSourcePreferences(
     orderedSourceIds: mediaSourceCatalog.map((s) => s.id).toList(),

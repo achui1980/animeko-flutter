@@ -19,6 +19,7 @@ import 'package:animeko_flutter/data/xifan/xifan_models.dart';
 import 'package:animeko_flutter/data/yinghua/yinghua_api.dart';
 import 'package:animeko_flutter/data/yinghua/yinghua_models.dart';
 import 'package:animeko_flutter/domain/media/media_registry.dart';
+import 'package:animeko_flutter/platform/platform_info.dart';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -545,6 +546,32 @@ void main() {
         (lines.first as TorrentPlaybackSource).release.item.title,
         contains('[CHT]'),
       );
+    },
+  );
+
+  test(
+    'mediaSourcesProvider omits mikan on Android where rqbit sidecar is unavailable',
+    () {
+      final db = AppDatabase(NativeDatabase.memory());
+      addTearDown(db.close);
+      final container = ProviderContainer(
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          platformInfoProvider.overrideWithValue(
+            const PlatformInfo(os: 'android', arch: 'arm64'),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sources = container.read(mediaSourcesProvider);
+      expect(sources.map((s) => s.id), [
+        'anime1',
+        'xifan',
+        'agedm',
+        'omofun',
+        'dilidili',
+      ]);
     },
   );
 }

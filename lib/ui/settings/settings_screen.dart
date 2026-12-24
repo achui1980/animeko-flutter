@@ -16,6 +16,7 @@ import '../../domain/settings/proxy_settings_controller.dart';
 import '../../domain/settings/seed_color_controller.dart';
 import '../../domain/settings/theme_mode_controller.dart';
 import '../../platform/browser_launcher.dart';
+import '../../platform/platform_info.dart';
 import 'account_summary_section.dart';
 import 'keyboard_shortcuts_sheet.dart';
 import 'media_source_management_sheet.dart';
@@ -219,9 +220,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final sourcePreferences =
         ref.watch(mediaSourcePreferencesProvider).value ??
         MediaSourcePreferences.defaults();
-    final enabledSources =
-        sourcePreferences.orderedSourceIds.length -
-        sourcePreferences.disabledSourceIds.length;
+    final availableCatalog = mediaSourceCatalogForOs(
+      ref.watch(platformInfoProvider).os,
+    );
+    final enabledSources = availableCatalog
+        .where((d) => sourcePreferences.isEnabled(d.id))
+        .length;
 
     return Scaffold(
       appBar: AppBar(title: const Text('设置')),
@@ -309,7 +313,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ListTile(
                 key: const Key('open_media_source_management_tile'),
                 title: const Text('片源管理与测速'),
-                subtitle: Text('已启用 $enabledSources / 7 个片源 · 支持拖拽排序与连通性测速'),
+                subtitle: Text(
+                  '已启用 $enabledSources / ${availableCatalog.length} 个片源 · 支持拖拽排序与连通性测速',
+                ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => showModalBottomSheet<void>(
                   context: context,

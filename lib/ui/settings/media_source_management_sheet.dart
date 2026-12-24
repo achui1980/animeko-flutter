@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/settings/media_source_preferences_storage.dart';
+import '../../platform/platform_info.dart';
 
 class MediaSourceManagementSheet extends ConsumerStatefulWidget {
   const MediaSourceManagementSheet({super.key, this.pingSource});
@@ -44,12 +45,14 @@ class _MediaSourceManagementSheetState
   }
 
   Future<void> _pingAll() async {
+    final platform = ref.read(platformInfoProvider);
+    final allowedCatalog = mediaSourceCatalogForOs(platform.os);
     setState(() {
       _pinging = true;
       _latencies.clear();
     });
     await Future.wait(
-      mediaSourceCatalog.map((source) async {
+      allowedCatalog.map((source) async {
         int? result;
         try {
           result = await _ping(source);
@@ -64,13 +67,16 @@ class _MediaSourceManagementSheetState
 
   @override
   Widget build(BuildContext context) {
+    final platform = ref.watch(platformInfoProvider);
     final preferences =
         ref.watch(mediaSourcePreferencesProvider).value ??
         MediaSourcePreferences.defaults();
     final controller = ref.read(mediaSourcePreferencesProvider.notifier);
-    final catalog = {
-      for (final source in mediaSourceCatalog) source.id: source,
-    };
+    final allowedCatalog = mediaSourceCatalogForOs(platform.os);
+    final catalog = {for (final s in allowedCatalog) s.id: s};
+    final visibleIds = preferences.orderedSourceIds
+        .where(catalog.containsKey)
+        .toList(growable: false);
     return SafeArea(
       child: SizedBox(
         height: MediaQuery.sizeOf(context).height * .8,
@@ -102,15 +108,17 @@ class _MediaSourceManagementSheetState
             Expanded(
               child: ReorderableListView(
                 buildDefaultDragHandles: false,
-                onReorder: controller.reorder,
+                onReorder: (oldIndex, newIndex) {
+                  final fullOrder = preferences.orderedSourceIds;
+                  final oldFull = fullOrder.indexOf(visibleIds[oldIndex]);
+                  final newFull = newIndex >= visibleIds.length
+                      ? fullOrder.length
+                      : fullOrder.indexOf(visibleIds[newIndex]);
+                  controller.reorder(oldFull, newFull);
+                },
                 children: [
-                  for (
-                    var index = 0;
-                    index < preferences.orderedSourceIds.length;
-                    index++
-                  )
-                    if (catalog[preferences.orderedSourceIds[index]]
-                        case final source?)
+                  for (var index = 0; index < visibleIds.length; index++)
+                    if (catalog[visibleIds[index]] case final source?)
                       ListTile(
                         key: ValueKey('source_row_${source.id}'),
                         leading: ReorderableDragStartListener(

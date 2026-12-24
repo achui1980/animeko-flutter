@@ -13,6 +13,7 @@ import 'package:animeko_flutter/domain/settings/seed_color_controller.dart';
 import 'package:animeko_flutter/domain/settings/theme_mode_controller.dart';
 import 'package:animeko_flutter/domain/user/self_user_controller.dart';
 import 'package:animeko_flutter/platform/browser_launcher.dart';
+import 'package:animeko_flutter/platform/platform_info.dart';
 import 'package:animeko_flutter/ui/settings/settings_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -185,6 +186,33 @@ void main() {
     await tester.tap(tile);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('ping_all_sources_button')), findsOneWidget);
+  });
+
+  testWidgets('shows 5 / 6 enabled sources subtitle on Android', (
+    tester,
+  ) async {
+    final base = _wrap() as ProviderScope;
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          ...base.overrides,
+          platformInfoProvider.overrideWithValue(
+            const PlatformInfo(os: 'android', arch: 'arm64-v8a'),
+          ),
+        ],
+        child: base.child,
+      ),
+    );
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const Key('open_media_source_management_tile'));
+    await tester.scrollUntilVisible(
+      tile,
+      300,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.ensureVisible(tile);
+    await tester.pumpAndSettle();
+    expect(find.text('已启用 5 / 6 个片源 · 支持拖拽排序与连通性测速'), findsOneWidget);
   });
 
   test('formatCacheByteSize formats bytes, KB, MB, and GB accurately', () {

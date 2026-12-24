@@ -15,6 +15,7 @@ import '../../data/xifan/xifan_api.dart';
 import '../../data/xifan/xifan_models.dart';
 import '../../data/yinghua/yinghua_api.dart';
 import '../../data/yinghua/yinghua_models.dart';
+import '../../platform/platform_info.dart';
 import 'media_source.dart';
 
 part 'media_registry.g.dart';
@@ -177,13 +178,15 @@ class OmofunMediaSource implements MediaSource {
 
 @riverpod
 List<MediaSource> allMediaSources(Ref ref) {
+  final platform = ref.watch(platformInfoProvider);
   final sources = [
     Anime1MediaSource(ref.watch(anime1ApiProvider)),
     XifanMediaSource(ref.watch(xifanApiProvider)),
     AgedmMediaSource(ref.watch(agedmApiProvider)),
     OmofunMediaSource(ref.watch(omofunApiProvider)),
     DilidiliMediaSource(ref.watch(dilidiliApiProvider)),
-    ref.watch(mikanRssMediaSourceProvider),
+    if (supportsDesktopTorrentSidecar(platform.os))
+      ref.watch(mikanRssMediaSourceProvider),
     YinghuaMediaSource(ref.watch(yinghuaApiProvider)),
   ];
   final preferences =

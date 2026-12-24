@@ -54,7 +54,7 @@ final class AllMediaSourcesProvider
   }
 }
 
-String _$allMediaSourcesHash() => r'58a60d27bd17170786302bfa4b98391f1af7c018';
+String _$allMediaSourcesHash() => r'7fa5e463e193318e030838ceb7b08e8be95bcb7b';
 
 @ProviderFor(mediaSources)
 final mediaSourcesProvider = MediaSourcesProvider._();

@@ -85,4 +85,25 @@ void main() {
       containsAll(['anime1', 'xifan']),
     );
   });
+
+  test(
+    'mediaSourceCatalogForOs includes mikan on desktop and hides mikan on mobile',
+    () {
+      expect(supportsDesktopTorrentSidecar('macos'), isTrue);
+      expect(supportsDesktopTorrentSidecar('windows'), isTrue);
+      expect(supportsDesktopTorrentSidecar('linux'), isTrue);
+      expect(supportsDesktopTorrentSidecar('android'), isFalse);
+      expect(supportsDesktopTorrentSidecar('ios'), isFalse);
+
+      expect(
+        mediaSourceCatalogForOs('windows').map((d) => d.id),
+        contains('mikan'),
+      );
+      expect(
+        mediaSourceCatalogForOs('android').map((d) => d.id),
+        isNot(contains('mikan')),
+      );
+      expect(mediaSourceCatalogForOs('android'), hasLength(6));
+    },
+  );
 }
