@@ -1158,12 +1158,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     } else if (dx > width * 2 / 3) {
       unawaited(_seekBy(const Duration(seconds: 10)));
     } else {
-      unawaited(_player.playOrPause());
+      _togglePlayPause();
     }
   }
 
   void _startTemporaryFastForward() {
-    if (_isTempFastForward) return;
+    if (_isTempFastForward || _isCasting) return;
     _speedBeforeFastForward = _currentSpeed;
     setState(() => _isTempFastForward = true);
     unawaited(_player.setRate(_temporaryFastForwardRate));
@@ -1343,6 +1343,14 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+      if (_isCasting) {
+        _rightArrowHoldTimer?.cancel();
+        _rightArrowFastForwardActive = false;
+        if (event is KeyDownEvent) {
+          unawaited(_seekBy(const Duration(seconds: 10)));
+        }
+        return KeyEventResult.handled;
+      }
       if (event is KeyDownEvent) {
         _rightArrowFastForwardActive = false;
         _rightArrowHoldTimer?.cancel();
@@ -1376,7 +1384,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
     switch (event.logicalKey) {
       case LogicalKeyboardKey.space:
-        unawaited(_player.playOrPause());
+        _togglePlayPause();
         return KeyEventResult.handled;
       case LogicalKeyboardKey.arrowLeft:
         unawaited(_seekBy(const Duration(seconds: -10)));
@@ -1438,6 +1446,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _seekBy(Duration delta) async {
+    if (_isCasting) {
+      final castState = ref.read(castControllerProvider);
+      final basePosition = castState.positionMs > 0
+          ? Duration(milliseconds: castState.positionMs)
+          : _player.state.position;
+      final rawTarget = basePosition + delta;
+      final nonNegative = rawTarget.isNegative ? Duration.zero : rawTarget;
+      final maxDuration = castState.durationMs > 0
+          ? Duration(milliseconds: castState.durationMs)
+          : null;
+      final clamped = (maxDuration != null && nonNegative > maxDuration)
+          ? maxDuration
+          : nonNegative;
+      _skipPromptEngine.onUserSeek(clamped);
+      await ref
+          .read(castControllerProvider.notifier)
+          .seek(clamped.inMilliseconds);
+      return;
+    }
     final target = _player.state.position + delta;
     final clamped = target.isNegative ? Duration.zero : target;
     _skipPromptEngine.onUserSeek(clamped);
@@ -2403,6 +2430,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         if (_isMiniPlayer) {
           unawaited(_exitMiniPlayerIfNeeded());
         }
+        _rightArrowHoldTimer?.cancel();
+        _rightArrowFastForwardActive = false;
         if (_isTempFastForward) {
           _stopTemporaryFastForward();
         }

@@ -2605,6 +2605,70 @@ void main() {
         await tester.pump();
         expect(dlnaCastEngine.playCalls, 1);
 
+        // Keyboard transport shortcuts (Space, ArrowLeft, ArrowRight tap & hold, P) route to CastController without touching local player or 3.0x fast-forward.
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(dlnaCastEngine.pauseCalls, 2);
+        expect(fakePlatform.state.playing, isFalse);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.space);
+        await tester.pump();
+        expect(dlnaCastEngine.playCalls, 2);
+        expect(fakePlatform.state.playing, isFalse);
+
+        dlnaCastEngine.seekCallsMs.clear();
+        fakePlatform.seeks.clear();
+        // castState.positionMs is currently 60000 (from last progress event): ArrowLeft -> 50000ms.
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(dlnaCastEngine.seekCallsMs, [50000]);
+        expect(fakePlatform.seeks, isEmpty);
+
+        // Holding ArrowRight while casting seeks +10s (60000 + 10000 = 70000ms) on KeyDown without triggering 3.0x fast-forward or duplicate seek on KeyUp.
+        dlnaCastEngine.seekCallsMs.clear();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(find.text('3.0x 快进中 ⏩'), findsNothing);
+        expect(fakePlatform.state.rate, 1.0);
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(dlnaCastEngine.seekCallsMs, [70000]);
+        expect(fakePlatform.seeks, isEmpty);
+
+        // Pressing P while casting does not enter mini-player.
+        await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+        await tester.pump();
+        expect(desktopWindowChannel.mini, isFalse);
+
+        // Boundary clamping on ArrowLeft (< 0 -> 0ms) and ArrowRight (> durationMs -> durationMs).
+        dlnaCastEngine.emit(
+          const CastEvent(
+            type: CastEventType.progress,
+            positionMs: 4000,
+            durationMs: 1440000,
+            isPlaying: true,
+          ),
+        );
+        await tester.pump();
+        dlnaCastEngine.seekCallsMs.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+        await tester.pump();
+        expect(dlnaCastEngine.seekCallsMs, [0]);
+
+        dlnaCastEngine.emit(
+          const CastEvent(
+            type: CastEventType.progress,
+            positionMs: 1435000,
+            durationMs: 1440000,
+            isPlaying: true,
+          ),
+        );
+        await tester.pump();
+        dlnaCastEngine.seekCallsMs.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(dlnaCastEngine.seekCallsMs, [1440000]);
+
         dlnaCastEngine.emit(
           const CastEvent(
             type: CastEventType.progress,
