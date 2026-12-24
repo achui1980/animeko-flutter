@@ -1,5 +1,3 @@
-import 'dart:io' show Platform;
-
 import '../../data/agedm/agedm_models.dart';
 import '../../data/anime1/anime1_models.dart';
 import '../../data/dilidili/dilidili_models.dart';
@@ -10,59 +8,91 @@ import '../../data/yinghua/yinghua_models.dart';
 import '../download/local_file_playback_source.dart';
 import '../media/media_source.dart';
 
-bool _isKnownHttpSource(MediaPlaybackSource source) =>
-    source is XifanPlaybackSource ||
-    source is AgedmPlaybackSource ||
-    source is OmofunPlaybackSource ||
-    source is YinghuaPlaybackSource ||
-    source is DilidiliPlaybackSource;
-
-bool _isLoopbackOrLocalUrl(String url) {
-  final uri = Uri.tryParse(url);
-  if (uri == null) return true;
-  if (uri.scheme == 'file') return true;
-  final host = uri.host.toLowerCase();
-  return host == '127.0.0.1' || host == 'localhost' || host == '::1';
+/// Returns true when [source]'s raw URL can be fetched directly by a remote TV
+/// (AirPlay or DLNA MediaRenderer) without routing through [LanCastProxyServer].
+bool isDirectCastable(MediaPlaybackSource source) {
+  switch (source) {
+    case LocalFilePlaybackSource():
+    case TorrentPlaybackSource():
+    case Anime1PlaybackSource():
+      return false;
+    case XifanPlaybackSource(:final url):
+    case AgedmPlaybackSource(:final url):
+    case OmofunPlaybackSource(:final url):
+    case YinghuaPlaybackSource(:final url):
+    case DilidiliPlaybackSource(:final url):
+      return _isNonLoopbackNetworkUrl(url);
+  }
+  return false;
 }
 
-bool isDirectCastable(MediaPlaybackSource source) =>
-    _isKnownHttpSource(source) && !_isLoopbackOrLocalUrl(source.url);
+/// Returns true when [source] can be exposed to a LAN TV via
+/// [LanCastProxyServer] (local files, cookie-gated streams, BT loopback HTTP).
+bool isLanProxyCastable(MediaPlaybackSource source) {
+  switch (source) {
+    case LocalFilePlaybackSource():
+    case TorrentPlaybackSource():
+      return true;
+    case Anime1PlaybackSource(:final url):
+      return _isHttpOrHttps(url);
+    case XifanPlaybackSource(:final url):
+    case AgedmPlaybackSource(:final url):
+    case OmofunPlaybackSource(:final url):
+    case YinghuaPlaybackSource(:final url):
+    case DilidiliPlaybackSource(:final url):
+      return _isHttpOrHttps(url) && !_isNonLoopbackNetworkUrl(url);
+  }
+  return false;
+}
 
-bool isLanProxyCastable(MediaPlaybackSource source) =>
-    source is LocalFilePlaybackSource ||
-    source is Anime1PlaybackSource ||
-    source is TorrentPlaybackSource ||
-    (_isKnownHttpSource(source) && _isLoopbackOrLocalUrl(source.url));
+/// Returns true when [source] can be cast on the current device (via AirPlay or
+/// DLNA), either directly or through [LanCastProxyServer].
+bool isCastable(MediaPlaybackSource source, {bool lanProxyAvailable = true}) {
+  if (isDirectCastable(source)) return true;
+  return lanProxyAvailable && isLanProxyCastable(source);
+}
 
-bool isCastable(
-  MediaPlaybackSource source, {
-  bool Function() isMacOS = _realIsMacOS,
-  bool lanProxyAvailable = true,
-}) =>
-    isMacOS() &&
-    (isDirectCastable(source) ||
-        (lanProxyAvailable && isLanProxyCastable(source)));
-
+/// Picks the best cast-compatible candidate from [candidates], preferring a
+/// direct network CDN stream before falling back to a LAN-proxied source.
 MediaPlaybackSource? selectCastableSource(
   List<MediaPlaybackSource> candidates, {
   int preferredIndex = 0,
-  bool Function() isMacOS = _realIsMacOS,
   bool lanProxyAvailable = true,
 }) {
-  if (!isMacOS()) return null;
-  final preferred = preferredIndex >= 0 && preferredIndex < candidates.length
-      ? candidates[preferredIndex]
-      : null;
-  if (preferred != null && isDirectCastable(preferred)) return preferred;
-  for (final source in candidates) {
-    if (isDirectCastable(source)) return source;
+  if (candidates.isEmpty) return null;
+  if (preferredIndex >= 0 && preferredIndex < candidates.length) {
+    final preferred = candidates[preferredIndex];
+    if (isDirectCastable(preferred)) return preferred;
+  }
+  for (final candidate in candidates) {
+    if (isDirectCastable(candidate)) return candidate;
   }
   if (!lanProxyAvailable) return null;
-  if (preferred != null && isLanProxyCastable(preferred)) return preferred;
-  for (final source in candidates) {
-    if (isLanProxyCastable(source)) return source;
+  if (preferredIndex >= 0 && preferredIndex < candidates.length) {
+    final preferred = candidates[preferredIndex];
+    if (isLanProxyCastable(preferred)) return preferred;
+  }
+  for (final candidate in candidates) {
+    if (isLanProxyCastable(candidate)) return candidate;
   }
   return null;
 }
 
-bool _realIsMacOS() => Platform.isMacOS;
+bool _isHttpOrHttps(String rawUrl) {
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
+  return scheme == 'http' || scheme == 'https';
+}
+
+bool _isNonLoopbackNetworkUrl(String rawUrl) {
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null || !uri.hasScheme || uri.host.isEmpty) return false;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return false;
+  final host = uri.host.toLowerCase();
+  if (host == 'localhost' || host == '127.0.0.1' || host == '::1') {
+    return false;
+  }
+  return true;
+}
