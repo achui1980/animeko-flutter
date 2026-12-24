@@ -8,30 +8,21 @@ part of 'cast_controller.dart';
 
 // GENERATED CODE - DO NOT MODIFY BY HAND
 // ignore_for_file: type=lint, type=warning
-/// Reacts to native `AirPlayCastEngine` lifecycle events (via
-/// [airPlayCastChannelProvider]) and exposes the current [CastState] to
-/// `PlayerScreen`. See
-/// `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §7
-/// "状态同步与交互流程" for the full state-transition narrative this
-/// implements.
+/// Unifies AirPlay ([airPlayCastChannelProvider]) and DLNA
+/// ([dlnaCastEngineProvider]) lifecycle events and remote playback controls
+/// behind a single [CastState] state machine for `PlayerScreen`.
 
 @ProviderFor(CastController)
 final castControllerProvider = CastControllerProvider._();
 
-/// Reacts to native `AirPlayCastEngine` lifecycle events (via
-/// [airPlayCastChannelProvider]) and exposes the current [CastState] to
-/// `PlayerScreen`. See
-/// `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §7
-/// "状态同步与交互流程" for the full state-transition narrative this
-/// implements.
+/// Unifies AirPlay ([airPlayCastChannelProvider]) and DLNA
+/// ([dlnaCastEngineProvider]) lifecycle events and remote playback controls
+/// behind a single [CastState] state machine for `PlayerScreen`.
 final class CastControllerProvider
     extends $NotifierProvider<CastController, CastState> {
-  /// Reacts to native `AirPlayCastEngine` lifecycle events (via
-  /// [airPlayCastChannelProvider]) and exposes the current [CastState] to
-  /// `PlayerScreen`. See
-  /// `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §7
-  /// "状态同步与交互流程" for the full state-transition narrative this
-  /// implements.
+  /// Unifies AirPlay ([airPlayCastChannelProvider]) and DLNA
+  /// ([dlnaCastEngineProvider]) lifecycle events and remote playback controls
+  /// behind a single [CastState] state machine for `PlayerScreen`.
   CastControllerProvider._()
     : super(
         from: null,
@@ -59,14 +50,11 @@ final class CastControllerProvider
   }
 }
 
-String _$castControllerHash() => r'6457e61622d98771cc71ae22a0df0e260ce9ca92';
+String _$castControllerHash() => r'4a01fbea64858bacb87534f2326e23c36015cbe1';
 
-/// Reacts to native `AirPlayCastEngine` lifecycle events (via
-/// [airPlayCastChannelProvider]) and exposes the current [CastState] to
-/// `PlayerScreen`. See
-/// `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §7
-/// "状态同步与交互流程" for the full state-transition narrative this
-/// implements.
+/// Unifies AirPlay ([airPlayCastChannelProvider]) and DLNA
+/// ([dlnaCastEngineProvider]) lifecycle events and remote playback controls
+/// behind a single [CastState] state machine for `PlayerScreen`.
 
 abstract class _$CastController extends $Notifier<CastState> {
   CastState build();

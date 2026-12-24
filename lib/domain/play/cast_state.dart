@@ -1,15 +1,15 @@
-/// Which phase of the AirPlay cast lifecycle the app is currently in.
-/// See `docs/superpowers/specs/2026-10-02-airplay-casting-design.md` §7.
+/// Which phase of the cast lifecycle the app is currently in.
 enum CastStatus { idle, casting, failed }
 
-/// Current AirPlay cast state, driven entirely by native
-/// `AirPlayCastEngine` lifecycle events (see `CastController`). There is
-/// no app-initiated "stop" — [CastStatus.idle] is reached only via a
-/// native `deactivated` event (user disconnected via the system's own
-/// AirPlay route picker, or the connection dropped).
+/// Which underlying cast transport owns the active session.
+enum CastBackend { airPlay, dlna }
+
+/// Current unified cast state across AirPlay and DLNA backends, managed by
+/// `CastController`.
 class CastState {
   const CastState({
-    required this.status,
+    this.status = CastStatus.idle,
+    this.backend,
     this.deviceName,
     this.errorMessage,
     this.lastKnownPositionMs,
@@ -30,28 +30,31 @@ class CastState {
 
   final CastStatus status;
 
-  /// Populated while [status] is [CastStatus.casting]: the Core-Audio
-  /// resolved (or fallback) display name of the connected receiver.
+  /// Active cast backend while [status] is [CastStatus.casting]; `null` when
+  /// [CastStatus.idle] or [CastStatus.failed].
+  final CastBackend? backend;
+
+  /// Populated while [status] is [CastStatus.casting]: the display name of the
+  /// connected AirPlay or DLNA receiver.
   final String? deviceName;
 
   /// Populated while [status] is [CastStatus.failed]: a user-facing
-  /// description of why native playback failed, used verbatim in the
-  /// `SnackBar` shown by `PlayerScreen`.
+  /// description of why cast playback failed, used in the `SnackBar` shown by
+  /// `PlayerScreen`.
   final String? errorMessage;
 
-  /// Populated on the [CastStatus.idle] instance that follows a
-  /// `deactivated` event: the cast `AVPlayer`'s last reported position
-  /// in milliseconds, so `PlayerScreen` can resume local playback at
-  /// exactly that position instead of wherever it left off locally.
+  /// Populated on the [CastStatus.idle] instance that follows a `deactivated`
+  /// event or `stop()`: the receiver's last reported position in milliseconds,
+  /// so `PlayerScreen` can resume local playback at that exact position.
   final int? lastKnownPositionMs;
 
-  /// Live playback position (milliseconds) of the active cast `AVPlayer`.
+  /// Live playback position (milliseconds) of the active cast session.
   final int positionMs;
 
-  /// Total duration (milliseconds) of the active cast `AVPlayerItem`.
+  /// Total duration (milliseconds) of the active cast media item.
   final int durationMs;
 
-  /// Whether the native cast `AVPlayer` is currently playing.
+  /// Whether the active cast receiver is currently playing.
   final bool isPlaying;
 
   /// Whether macOS's native `AVRoutePickerView` device popover is open.
@@ -59,6 +62,8 @@ class CastState {
 
   CastState copyWith({
     CastStatus? status,
+    CastBackend? backend,
+    bool clearBackend = false,
     String? deviceName,
     String? errorMessage,
     int? lastKnownPositionMs,
@@ -69,6 +74,7 @@ class CastState {
   }) {
     return CastState(
       status: status ?? this.status,
+      backend: clearBackend ? null : (backend ?? this.backend),
       deviceName: deviceName ?? this.deviceName,
       errorMessage: errorMessage ?? this.errorMessage,
       lastKnownPositionMs: lastKnownPositionMs ?? this.lastKnownPositionMs,
@@ -78,4 +84,32 @@ class CastState {
       isRoutePickerOpen: isRoutePickerOpen ?? this.isRoutePickerOpen,
     );
   }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CastState &&
+          runtimeType == other.runtimeType &&
+          status == other.status &&
+          backend == other.backend &&
+          deviceName == other.deviceName &&
+          errorMessage == other.errorMessage &&
+          lastKnownPositionMs == other.lastKnownPositionMs &&
+          positionMs == other.positionMs &&
+          durationMs == other.durationMs &&
+          isPlaying == other.isPlaying &&
+          isRoutePickerOpen == other.isRoutePickerOpen;
+
+  @override
+  int get hashCode => Object.hash(
+    status,
+    backend,
+    deviceName,
+    errorMessage,
+    lastKnownPositionMs,
+    positionMs,
+    durationMs,
+    isPlaying,
+    isRoutePickerOpen,
+  );
 }
