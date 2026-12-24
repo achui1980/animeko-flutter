@@ -29,6 +29,7 @@ import '../../data/play/airplay_cast_channel.dart';
 import '../../data/play/anime4k_shader_manager.dart';
 import '../../data/play/aniskip_api.dart';
 import '../../data/play/desktop_window_channel.dart';
+import '../../data/play/dlna_models.dart';
 import '../../data/play/lan_cast_proxy_server.dart';
 import '../../data/play/last_played_episode_storage.dart';
 import '../../data/play/now_playing_channel.dart';
@@ -65,6 +66,7 @@ import '../common/error_retry_view.dart';
 import '../download/download_badge_button.dart';
 import '../home/trending_carousel.dart' show isDesktopPlatform;
 import '../subject/episode_source_grid.dart';
+import 'cast_device_sheet.dart';
 import 'cast_placeholder.dart';
 import 'line_switch_sheet.dart';
 import 'mini_player_overlay.dart';
@@ -145,10 +147,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   bool _isSwitchingCandidate = false;
   String? _openingOrOpenedPositionKey;
 
-  /// Optimistic local mirror of the native cast `AVPlayer`'s play/pause state.
+  /// Optimistic local mirror of the active cast receiver's play/pause state.
   bool _castIsPlaying = true;
   bool _isCasting = false;
   bool _modalSheetOpen = false;
+  bool _suppressDuplicateCastFailedSnackBar = false;
   String? _lastPreparedCastUrl;
 
   StreamSubscription<bool>? _completedSubscription;
@@ -250,6 +253,8 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       '${widget.subjectId}::${_currentEpisode.sourceId}::${_currentEpisode.title}';
 
   String get _displayTitle => _currentEpisode.title;
+
+  String _headerTitle() => '${widget.subjectName} · ${_currentEpisode.title}';
 
   @override
   void initState() {
@@ -374,10 +379,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
   void _togglePlayPause() {
     if (_isCasting) {
+      final castNotifier = ref.read(castControllerProvider.notifier);
       if (_castIsPlaying) {
-        unawaited(_castChannel.pause());
+        unawaited(castNotifier.pause());
       } else {
-        unawaited(_castChannel.play());
+        unawaited(castNotifier.play());
       }
       if (mounted) {
         setState(() => _castIsPlaying = !_castIsPlaying);
@@ -393,7 +399,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     switch (event.type) {
       case NowPlayingRemoteActionType.play:
         if (_isCasting) {
-          unawaited(_castChannel.play());
+          unawaited(ref.read(castControllerProvider.notifier).play());
           setState(() => _castIsPlaying = true);
           _pushNowPlayingMetadata(force: true);
         } else {
@@ -401,7 +407,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         }
       case NowPlayingRemoteActionType.pause:
         if (_isCasting) {
-          unawaited(_castChannel.pause());
+          unawaited(ref.read(castControllerProvider.notifier).pause());
           setState(() => _castIsPlaying = false);
           _pushNowPlayingMetadata(force: true);
         } else {
@@ -419,7 +425,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           final target = Duration(milliseconds: positionMs);
           _skipPromptEngine.onUserSeek(target);
           if (_isCasting) {
-            unawaited(_castChannel.seek(positionMs));
+            unawaited(
+              ref.read(castControllerProvider.notifier).seek(positionMs),
+            );
           } else {
             unawaited(
               _player
@@ -741,7 +749,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         if (target == null) return;
         _skipPromptEngine.onUserSeek(target);
         if (_isCasting) {
-          unawaited(_castChannel.seek(target.inMilliseconds));
+          unawaited(
+            ref
+                .read(castControllerProvider.notifier)
+                .seek(target.inMilliseconds),
+          );
         } else {
           unawaited(_player.seek(target));
         }
@@ -1231,7 +1243,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
 
     _skipPromptEngine.onUserSeek(target);
     if (_isCasting) {
-      await _castChannel.seek(target.inMilliseconds);
+      await ref
+          .read(castControllerProvider.notifier)
+          .seek(target.inMilliseconds);
     } else {
       await _player.seek(target);
     }
@@ -1541,9 +1555,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       ..hideCurrentSnackBar()
       ..showSnackBar(
         SnackBar(
-          content: const Text(
-            '当前片源不支持直接 AirPlay 投屏，请在选集面板切换至稀饭 / AGE / OmoFun 片源',
-          ),
+          content: const Text('当前片源不支持直接投屏，请在选集面板切换至稀饭 / AGE / OmoFun 片源'),
           action: SnackBarAction(
             label: '切换片源',
             onPressed: () {
@@ -1553,6 +1565,82 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           ),
         ),
       );
+  }
+
+  Future<void> _openCastSheet() async {
+    _hideControlsTimer?.cancel();
+    setState(() => _modalSheetOpen = true);
+    try {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: const Color(0xFF1C1C1E),
+        builder: (sheetContext) => CastDeviceSheet(
+          onSelectDlnaDevice: (device) {
+            Navigator.of(sheetContext).pop();
+            unawaited(_handleSelectDlnaDevice(device));
+          },
+          onDisconnect: () {
+            Navigator.of(sheetContext).pop();
+            unawaited(_disconnectCast());
+          },
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _modalSheetOpen = false);
+        _scheduleHideControls();
+      }
+    }
+  }
+
+  Future<void> _handleSelectDlnaDevice(DlnaDevice device) async {
+    final candidates = _candidates;
+    if (candidates == null || candidates.isEmpty) return;
+    try {
+      final target =
+          selectCastableSource(
+            candidates,
+            preferredIndex: _candidateIndex,
+            lanProxyAvailable: !_lanProxyUnavailable,
+          ) ??
+          candidates[_candidateIndex];
+      final resolved = await _resolveCastTarget(
+        target,
+        allowPrepareTorrent: true,
+      );
+      if (resolved == null) {
+        throw StateError('无法建立局域网投屏代理，请检查设备是否连接至同一局域网');
+      }
+      if (!mounted || _isDisposing) return;
+      final currentCast = ref.read(castControllerProvider);
+      final initialPositionMs = currentCast.status == CastStatus.casting
+          ? currentCast.positionMs
+          : _player.state.position.inMilliseconds;
+      await ref
+          .read(castControllerProvider.notifier)
+          .startDlnaCast(
+            device: device,
+            url: resolved.url,
+            title: _headerTitle(),
+            positionMs: initialPositionMs,
+          );
+    } catch (e) {
+      if (!mounted) return;
+      _suppressDuplicateCastFailedSnackBar = true;
+      unawaited(
+        Future<void>.microtask(() {
+          _suppressDuplicateCastFailedSnackBar = false;
+        }),
+      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('投屏启动失败：$e')));
+    }
+  }
+
+  Future<void> _disconnectCast() async {
+    await ref.read(castControllerProvider.notifier).stop();
   }
 
   void _toggleControls() {
@@ -1866,7 +1954,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
           _castIsPlaying = true;
         });
         _syncWakelock(isPlaying: false);
-        unawaited(_startCasting(target, ref.read(airPlayCastChannelProvider)));
+        unawaited(_startCastingOnActiveBackend(target, initialPositionMs: 0));
         unawaited(_player.pause());
       }
     } catch (e) {
@@ -1964,7 +2052,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _skipPromptEngine.dismiss(pendingRestore.dismissedSegmentId);
         _skipPromptEngine.onUserSeek(pendingRestore.targetPosition);
         if (_isCasting) {
-          await _castChannel.seek(pendingRestore.targetPosition.inMilliseconds);
+          await ref
+              .read(castControllerProvider.notifier)
+              .seek(pendingRestore.targetPosition.inMilliseconds);
         } else {
           await _player.seek(pendingRestore.targetPosition);
         }
@@ -1982,10 +2072,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     if (mounted) _hasAdvancedToNextEpisode = false;
   }
 
-  Future<void> _startCasting(
-    MediaPlaybackSource source,
-    AirPlayCastChannel channel,
-  ) async {
+  Future<void> _startCastingOnActiveBackend(
+    MediaPlaybackSource source, {
+    required int initialPositionMs,
+  }) async {
     try {
       final resolved = await _resolveCastTarget(
         source,
@@ -1994,17 +2084,25 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (resolved == null) {
         throw StateError('无法建立局域网投屏代理，请检查设备是否连接至同一局域网');
       }
-      await channel.startCast(
-        url: resolved.url,
-        headers: resolved.headers,
-        positionMs: _player.state.position.inMilliseconds,
-      );
+      if (!mounted || _isDisposing) return;
+      await ref
+          .read(castControllerProvider.notifier)
+          .startCastOnActiveBackend(
+            url: resolved.url,
+            headers: resolved.headers,
+            title: _headerTitle(),
+            positionMs: initialPositionMs < 0 ? 0 : initialPositionMs,
+          );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('投屏失败：$e')));
-      unawaited(_player.play());
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('投屏失败：$e')));
+      if (ref.read(castControllerProvider).status == CastStatus.casting) {
+        unawaited(ref.read(castControllerProvider.notifier).stop());
+      } else {
+        unawaited(_player.play());
+      }
     }
   }
 
@@ -2017,7 +2115,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     }
     _isSwitchingCandidate = true;
     try {
-      final capturedPosition = _player.state.position;
+      final currentCast = ref.read(castControllerProvider);
+      final capturedPosition =
+          currentCast.status == CastStatus.casting && currentCast.positionMs > 0
+          ? Duration(milliseconds: currentCast.positionMs)
+          : _player.state.position;
       final previous = candidates[_candidateIndex];
       _btStatsTimer?.cancel();
       _btStatsTimer = null;
@@ -2028,6 +2130,21 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       await _openCandidate(candidates[newIndex]);
       _skipPromptEngine.onUserSeek(capturedPosition);
       await _player.seek(capturedPosition);
+      if (mounted &&
+          ref.read(castControllerProvider).status == CastStatus.casting) {
+        setState(() {
+          _isCasting = true;
+          _castIsPlaying = true;
+        });
+        _syncWakelock(isPlaying: false);
+        unawaited(
+          _startCastingOnActiveBackend(
+            candidates[newIndex],
+            initialPositionMs: capturedPosition.inMilliseconds,
+          ),
+        );
+        unawaited(_player.pause());
+      }
     } finally {
       _isSwitchingCandidate = false;
       if (mounted) setState(() {});
@@ -2268,7 +2385,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       },
     );
     ref.listen(castControllerProvider, (previous, next) {
-      final channel = ref.read(airPlayCastChannelProvider);
       _isCasting = next.status == CastStatus.casting;
       if (next.isRoutePickerOpen && !(previous?.isRoutePickerOpen ?? false)) {
         _hideControlsTimer?.cancel();
@@ -2282,9 +2398,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
 
       if (next.status == CastStatus.casting &&
-          previous?.status != CastStatus.casting) {
+          (previous?.status != CastStatus.casting ||
+              previous?.backend != next.backend)) {
         if (_isMiniPlayer) {
           unawaited(_exitMiniPlayerIfNeeded());
+        }
+        if (_isTempFastForward) {
+          _stopTemporaryFastForward();
         }
         _hideControlsTimer?.cancel();
         _syncWakelock(isPlaying: false);
@@ -2295,16 +2415,26 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             _castIsPlaying = next.isPlaying;
           });
         }
-        final candidates = _candidates;
-        if (candidates == null || candidates.isEmpty) return;
-        final target =
-            selectCastableSource(
-              candidates,
-              preferredIndex: _candidateIndex,
-              lanProxyAvailable: !_lanProxyUnavailable,
-            ) ??
-            candidates[_candidateIndex];
-        unawaited(_startCasting(target, channel));
+        if (next.backend == CastBackend.airPlay) {
+          final candidates = _candidates;
+          if (candidates == null || candidates.isEmpty) return;
+          final target =
+              selectCastableSource(
+                candidates,
+                preferredIndex: _candidateIndex,
+                lanProxyAvailable: !_lanProxyUnavailable,
+              ) ??
+              candidates[_candidateIndex];
+          final initialPositionMs = previous?.status == CastStatus.casting
+              ? previous!.positionMs
+              : _player.state.position.inMilliseconds;
+          unawaited(
+            _startCastingOnActiveBackend(
+              target,
+              initialPositionMs: initialPositionMs,
+            ),
+          );
+        }
       } else if (next.status == CastStatus.casting) {
         if (mounted && _castIsPlaying != next.isPlaying) {
           setState(() => _castIsPlaying = next.isPlaying);
@@ -2342,11 +2472,15 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       } else if (next.status == CastStatus.failed &&
           previous?.status != CastStatus.failed) {
         _lastPreparedCastUrl = null;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(next.errorMessage ?? '投屏失败，该来源可能不支持投屏，可尝试切换片源'),
-          ),
-        );
+        if (!_suppressDuplicateCastFailedSnackBar) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(next.errorMessage ?? '投屏失败，该来源可能不支持投屏，可尝试切换片源'),
+            ),
+          );
+        } else {
+          _suppressDuplicateCastFailedSnackBar = false;
+        }
         unawaited(_player.play());
         _syncWakelock(isPlaying: true);
       }
@@ -2386,7 +2520,6 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         !overlaySuppressed &&
         (castableCandidate != null || castState.status == CastStatus.casting);
     final showUnsupportedCastHint =
-        Platform.isMacOS &&
         !_isMiniPlayer &&
         !overlaySuppressed &&
         _candidates != null &&
@@ -2500,17 +2633,46 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: _toggleControls,
-                        onDoubleTapDown: _handleDoubleTapDown,
-                        onDoubleTap: _handleDoubleTap,
-                        onVerticalDragStart: _handleVerticalDragStart,
-                        onVerticalDragUpdate: _handleVerticalDragUpdate,
-                        onHorizontalDragStart: _handleHorizontalDragStart,
-                        onHorizontalDragUpdate: _handleHorizontalDragUpdate,
-                        onHorizontalDragEnd: _handleHorizontalDragEnd,
-                        onHorizontalDragCancel: _handleHorizontalDragCancel,
-                        onLongPressStart: (_) => _startTemporaryFastForward(),
-                        onLongPressEnd: (_) => _stopTemporaryFastForward(),
-                        onLongPressCancel: _stopTemporaryFastForward,
+                        onDoubleTapDown: castState.status == CastStatus.casting
+                            ? null
+                            : _handleDoubleTapDown,
+                        onDoubleTap: castState.status == CastStatus.casting
+                            ? null
+                            : _handleDoubleTap,
+                        onVerticalDragStart:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _handleVerticalDragStart,
+                        onVerticalDragUpdate:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _handleVerticalDragUpdate,
+                        onHorizontalDragStart:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _handleHorizontalDragStart,
+                        onHorizontalDragUpdate:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _handleHorizontalDragUpdate,
+                        onHorizontalDragEnd:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _handleHorizontalDragEnd,
+                        onHorizontalDragCancel:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _handleHorizontalDragCancel,
+                        onLongPressStart: castState.status == CastStatus.casting
+                            ? null
+                            : (_) => _startTemporaryFastForward(),
+                        onLongPressEnd: castState.status == CastStatus.casting
+                            ? null
+                            : (_) => _stopTemporaryFastForward(),
+                        onLongPressCancel:
+                            castState.status == CastStatus.casting
+                            ? null
+                            : _stopTemporaryFastForward,
                         child: playback.when(
                           loading: () =>
                               const Center(child: CircularProgressIndicator()),
@@ -2526,7 +2688,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                               : castState.status == CastStatus.casting
                               ? CastPlaceholder(
                                   deviceName:
-                                      castState.deviceName ?? 'AirPlay 设备',
+                                      castState.deviceName ??
+                                      (castState.backend == CastBackend.airPlay
+                                          ? 'AirPlay 设备'
+                                          : '投屏设备'),
                                   isPlaying: _castIsPlaying,
                                   position: castState.positionMs > 0
                                       ? Duration(
@@ -2539,23 +2704,24 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                         )
                                       : _player.state.duration,
                                   onPlayPause: () {
-                                    final channel = ref.read(
-                                      airPlayCastChannelProvider,
+                                    final castNotifier = ref.read(
+                                      castControllerProvider.notifier,
                                     );
                                     if (_castIsPlaying) {
-                                      unawaited(channel.pause());
+                                      unawaited(castNotifier.pause());
                                     } else {
-                                      unawaited(channel.play());
+                                      unawaited(castNotifier.play());
                                     }
                                     setState(
                                       () => _castIsPlaying = !_castIsPlaying,
                                     );
+                                    _pushNowPlayingMetadata(force: true);
                                   },
                                   onSeek: (value) {
                                     _skipPromptEngine.onUserSeek(value);
                                     unawaited(
                                       ref
-                                          .read(airPlayCastChannelProvider)
+                                          .read(castControllerProvider.notifier)
                                           .seek(value.inMilliseconds),
                                     );
                                   },
@@ -2566,6 +2732,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                                       ? _playNextEpisode
                                       : null,
                                   onOpenEpisodes: _toggleDrawer,
+                                  onDisconnect: _disconnectCast,
                                 )
                               : Stack(
                                   fit: StackFit.expand,
@@ -2700,13 +2867,13 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
                         left: 0,
                         right: 0,
                         child: PlayerTopBar(
-                          title:
-                              '${widget.subjectName} · ${_currentEpisode.title}',
+                          title: _headerTitle(),
                           sourceBadge: currentSourceBadge,
                           onBack: () => Navigator.of(context).pop(),
                           castButtonVisible: castButtonVisible,
                           isCasting: castState.status == CastStatus.casting,
                           castingDeviceName: castState.deviceName,
+                          onOpenCastSheet: _openCastSheet,
                           onUnsupportedCastTap: showUnsupportedCastHint
                               ? _showUnsupportedCastHint
                               : null,
