@@ -19,6 +19,62 @@ class _ForceProxyHttpOverrides extends HttpOverrides {
 }
 
 void main() {
+  group('isPrivateLanHost', () {
+    test(
+      'allows RFC1918, link-local, loopback, and IPv6 ULA/link-local/loopback addresses',
+      () {
+        for (final host in const [
+          '10.0.0.1',
+          '10.255.255.254',
+          '172.16.0.1',
+          '172.31.255.254',
+          '192.168.1.88',
+          '169.254.10.20',
+          '127.0.0.1',
+          '::1',
+          '[::1]',
+          'fe80::1',
+          '[fe80::1%en0]',
+          'fc00::1',
+          'fd12:3456:789a::1',
+          '::ffff:192.168.1.1',
+        ]) {
+          expect(
+            isPrivateLanHost(host),
+            isTrue,
+            reason: 'Expected $host to be allowed',
+          );
+        }
+      },
+    );
+
+    test(
+      'rejects public IPs, out-of-range 172.x, unspecified IPs, and DNS hostnames',
+      () {
+        for (final host in const [
+          '',
+          '   ',
+          '8.8.8.8',
+          '1.1.1.1',
+          '172.15.255.255',
+          '172.32.0.1',
+          '0.0.0.0',
+          '::',
+          '2001:4860:4860::8888',
+          '::ffff:8.8.8.8',
+          'evil.example.com',
+          'localhost',
+        ]) {
+          expect(
+            isPrivateLanHost(host),
+            isFalse,
+            reason: 'Expected $host to be rejected',
+          );
+        }
+      },
+    );
+  });
+
   group('DlnaDevice', () {
     test(
       'equality and hashCode are keyed by avTransportControlUrl and usn',
@@ -271,6 +327,98 @@ void main() {
         );
       },
     );
+
+    test(
+      'rejects public IP / external hostname locationUrl or controlURL and > 512 KB XML',
+      () {
+        const validXml = '''<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <device>
+    <friendlyName>TV</friendlyName>
+    <UDN>uuid:tv-1</UDN>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>''';
+
+        // Public IP and DNS hostname locationUrl rejected.
+        expect(
+          DlnaXmlCodec.parseDeviceDescription(
+            validXml,
+            locationUrl: 'http://8.8.8.8:49152/description.xml',
+          ),
+          isNull,
+        );
+        expect(
+          DlnaXmlCodec.parseDeviceDescription(
+            validXml,
+            locationUrl: 'http://evil.example.com/description.xml',
+          ),
+          isNull,
+        );
+
+        // Public IP and DNS hostname controlURL / URLBase rejected.
+        expect(
+          DlnaXmlCodec.parseDeviceDescription('''<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <device>
+    <friendlyName>SSRF TV</friendlyName>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>http://8.8.8.8:80/upnp/control</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>''', locationUrl: 'http://192.168.1.88:49152/description.xml'),
+          isNull,
+        );
+        expect(
+          DlnaXmlCodec.parseDeviceDescription('''<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <URLBase>http://evil.example.com:8080/</URLBase>
+  <device>
+    <friendlyName>SSRF TV</friendlyName>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>''', locationUrl: 'http://192.168.1.88:49152/description.xml'),
+          isNull,
+        );
+
+        // Oversized (> 512 KB) XML rejected.
+        final padding = 'A' * (512 * 1024);
+        final oversizedXml =
+            '''<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0">
+  <device>
+    <friendlyName>TV</friendlyName>
+    <modelDescription>$padding</modelDescription>
+    <serviceList>
+      <service>
+        <serviceType>urn:schemas-upnp-org:service:AVTransport:1</serviceType>
+        <controlURL>/upnp/control</controlURL>
+      </service>
+    </serviceList>
+  </device>
+</root>''';
+        expect(
+          DlnaXmlCodec.parseDeviceDescription(
+            oversizedXml,
+            locationUrl: 'http://192.168.1.88:49152/description.xml',
+          ),
+          isNull,
+        );
+      },
+    );
   });
 
   group('DlnaXmlCodec SOAP builders', () {
@@ -323,6 +471,17 @@ void main() {
         expect(dcTitle, rawTitle);
         expect(upnpClass, 'object.item.videoItem');
         expect(resElement.innerText, rawUrl);
+
+        final emptyMetaBody = DlnaXmlCodec.buildSetAvTransportUriBody(
+          serviceType: 'urn:schemas-upnp-org:service:AVTransport:1',
+          url: rawUrl,
+          title: rawTitle,
+          includeMetadata: false,
+        );
+        expect(
+          emptyMetaBody,
+          contains('<CurrentURIMetaData></CurrentURIMetaData>'),
+        );
       },
     );
 

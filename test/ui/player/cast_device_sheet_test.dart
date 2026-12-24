@@ -359,4 +359,64 @@ void main() {
     await tester.pump();
     expect(cancelled, isTrue);
   });
+
+  testWidgets(
+    'keeps AirPlayButton pinned while scrolling many DLNA rows and disambiguates duplicate friendlyNames via activeDlnaDevice',
+    (tester) async {
+      final manyDevices = List<DlnaDevice>.generate(
+        15,
+        (i) => DlnaDevice(
+          usn: 'uuid:tv-$i',
+          friendlyName: i < 2 ? '小米电视' : '房间电视 $i',
+          locationUrl: 'http://192.168.1.${100 + i}:49152/desc.xml',
+          avTransportControlUrl:
+              'http://192.168.1.${100 + i}:49152/upnp/control',
+        ),
+      );
+      when(
+        () => discoveryService.discover(timeout: any(named: 'timeout')),
+      ).thenAnswer((_) => Stream.value(manyDevices));
+      when(() => dlnaEngine.activeDevice).thenReturn(manyDevices[1]);
+
+      await tester.pumpWidget(
+        buildHarness(
+          platform: const PlatformInfo(os: 'macos', arch: 'arm64'),
+          onSelectDlnaDevice: (_) {},
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      dlnaEvents.add(
+        const CastEvent(type: CastEventType.activated, deviceName: '小米电视'),
+      );
+      await tester.pumpAndSettle();
+
+      // Only manyDevices[1] (activeDlnaDevice) is selected, NOT manyDevices[0] with the same friendlyName.
+      final tiles = tester.widgetList<ListTile>(find.byType(ListTile)).toList();
+      expect(tiles[0].selected, isFalse);
+      expect(tiles[1].selected, isTrue);
+
+      final airPlayYBeforeScroll = tester
+          .getTopLeft(find.byType(AirPlayButton))
+          .dy;
+      final dlnaHeaderYBeforeScroll = tester
+          .getTopLeft(find.text('局域网电视 / 盒子 (DLNA)'))
+          .dy;
+
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(0, -250),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.getTopLeft(find.byType(AirPlayButton)).dy,
+        airPlayYBeforeScroll,
+      );
+      expect(
+        tester.getTopLeft(find.text('局域网电视 / 盒子 (DLNA)')).dy,
+        dlnaHeaderYBeforeScroll,
+      );
+    },
+  );
 }

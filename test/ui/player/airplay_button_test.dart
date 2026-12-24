@@ -48,17 +48,34 @@ void main() {
   }
 
   testWidgets(
-    'renders AirPlay 投屏 capsule and reports measured frame when visible and idle',
+    'renders AirPlay 投屏 capsule and reports measured frame before setButtonVisible(true)',
     (tester) async {
+      final callOrder = <String>[];
+      when(
+        () => channel.setButtonFrame(
+          x: any(named: 'x'),
+          y: any(named: 'y'),
+          width: any(named: 'width'),
+          height: any(named: 'height'),
+        ),
+      ).thenAnswer((_) async {
+        callOrder.add('frame');
+      });
+      when(() => channel.setButtonVisible(any())).thenAnswer((inv) async {
+        callOrder.add('visible:${inv.positionalArguments.single}');
+      });
+
       await tester.pumpWidget(buildButton(visible: true));
       await tester.pumpAndSettle();
 
       expect(find.byKey(const Key('airplay-capsule')), findsOneWidget);
       expect(find.text('AirPlay 投屏'), findsOneWidget);
 
-      verify(
-        () => channel.setButtonVisible(true),
-      ).called(greaterThanOrEqualTo(1));
+      final firstVisibleTrue = callOrder.indexOf('visible:true');
+      final firstFrame = callOrder.indexOf('frame');
+      expect(firstFrame, isNonNegative);
+      expect(firstVisibleTrue, greaterThan(firstFrame));
+
       final captured = verify(
         () => channel.setButtonFrame(
           x: any(named: 'x'),

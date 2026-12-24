@@ -103,6 +103,9 @@ final class AirPlayCastEngine: NSObject, FlutterStreamHandler {
     case "clearPreparedCast":
       clearPreparedCast()
       result(nil)
+    case "stopCast":
+      stopCast()
+      result(nil)
     case "startCast":
       guard let args = call.arguments as? [String: Any],
         let urlString = args["url"] as? String,
@@ -180,6 +183,21 @@ final class AirPlayCastEngine: NSObject, FlutterStreamHandler {
     isPreparedStagingOnly = false
     player.pause()
     player.replaceCurrentItem(with: nil)
+  }
+
+  private func stopCast() {
+    statusObservation?.invalidate()
+    statusObservation = nil
+    preparedURL = nil
+    preparedHeaders = [:]
+    isPreparedStagingOnly = false
+    player.pause()
+    player.isMuted = true
+    player.replaceCurrentItem(with: nil)
+    if player.isExternalPlaybackActive {
+      player.allowsExternalPlayback = false
+      player.allowsExternalPlayback = true
+    }
   }
 
   private func startCast(url: URL, headers: [String: String], positionMs: Int) {

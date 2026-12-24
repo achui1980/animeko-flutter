@@ -1,8 +1,76 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
 import 'package:xml/xml.dart';
+
+/// Returns `true` only when [host] is a literal private/loopback/link-local
+/// IPv4 or IPv6 address suitable for direct LAN UPnP/DLNA communication.
+///
+/// Rejects public IP addresses and non-IP DNS hostnames so SSDP datagrams or
+/// UPnP `<controlURL>` redirects cannot abuse the proxy-bypassing `DIRECT`
+/// HTTP client to probe external hosts.
+bool isPrivateLanHost(String host) {
+  var normalized = host.trim();
+  if (normalized.isEmpty) return false;
+  if (normalized.startsWith('[') && normalized.endsWith(']')) {
+    normalized = normalized.substring(1, normalized.length - 1);
+  }
+  if (normalized.contains(':')) {
+    final zoneIndex = normalized.indexOf('%');
+    if (zoneIndex > 0) {
+      normalized = normalized.substring(0, zoneIndex);
+    }
+  }
+
+  final address = InternetAddress.tryParse(normalized);
+  if (address == null) return false;
+
+  final raw = address.rawAddress;
+  if (address.type == InternetAddressType.IPv4 && raw.length == 4) {
+    return _isPrivateIpv4Bytes(raw[0], raw[1]);
+  }
+
+  if (address.type == InternetAddressType.IPv6 && raw.length == 16) {
+    final isIpv4Mapped =
+        raw[0] == 0 &&
+        raw[1] == 0 &&
+        raw[2] == 0 &&
+        raw[3] == 0 &&
+        raw[4] == 0 &&
+        raw[5] == 0 &&
+        raw[6] == 0 &&
+        raw[7] == 0 &&
+        raw[8] == 0 &&
+        raw[9] == 0 &&
+        raw[10] == 0xff &&
+        raw[11] == 0xff;
+    if (isIpv4Mapped) {
+      return _isPrivateIpv4Bytes(raw[12], raw[13]);
+    }
+    if (address.isLoopback || address.isLinkLocal) return true;
+    // Unique Local Address (fc00::/7 -> fc00::..fdff::).
+    if ((raw[0] & 0xfe) == 0xfc) return true;
+    return false;
+  }
+
+  return false;
+}
+
+bool _isPrivateIpv4Bytes(int b0, int b1) {
+  // 10.0.0.0/8
+  if (b0 == 10) return true;
+  // 172.16.0.0/12 (172.16.x.x - 172.31.x.x)
+  if (b0 == 172 && b1 >= 16 && b1 <= 31) return true;
+  // 192.168.0.0/16
+  if (b0 == 192 && b1 == 168) return true;
+  // 169.254.0.0/16 (link-local)
+  if (b0 == 169 && b1 == 254) return true;
+  // 127.0.0.0/8 (loopback)
+  if (b0 == 127) return true;
+  return false;
+}
 
 /// Immutable representation of a discovered UPnP/DLNA MediaRenderer on the LAN.
 class DlnaDevice {
@@ -80,6 +148,9 @@ enum DlnaTransportState {
 class DlnaXmlCodec {
   const DlnaXmlCodec._();
 
+  /// Maximum allowed UTF-8 size (512 KB) for a UPnP device description XML.
+  static const int maxDescriptionXmlBytes = 512 * 1024;
+
   static const _avTransportServicePrefix =
       'urn:schemas-upnp-org:service:AVTransport:';
 
@@ -87,15 +158,23 @@ class DlnaXmlCodec {
 
   /// Parses a UPnP device description XML document and extracts the first
   /// `<device>` exposing an `AVTransport` service, or returns `null` if the
-  /// XML is malformed, lacks `AVTransport`, or uses non-HTTP(S) URLs.
+  /// XML exceeds [maxDescriptionXmlBytes], is malformed, lacks `AVTransport`,
+  /// or uses non-HTTP(S) / non-private-LAN URLs.
   static DlnaDevice? parseDeviceDescription(
     String xml, {
     required String locationUrl,
     String? fallbackUsn,
   }) {
+    if (xml.length > maxDescriptionXmlBytes ||
+        utf8.encode(xml).length > maxDescriptionXmlBytes) {
+      return null;
+    }
+
     final trimmedLocation = locationUrl.trim();
     final locationUri = Uri.tryParse(trimmedLocation);
-    if (locationUri == null || !_isHttpOrHttpsUri(locationUri)) {
+    if (locationUri == null ||
+        !_isHttpOrHttpsUri(locationUri) ||
+        !isPrivateLanHost(locationUri.host)) {
       return null;
     }
 
@@ -154,7 +233,8 @@ class DlnaXmlCodec {
         } catch (_) {
           continue;
         }
-        if (!_isHttpOrHttpsUri(resolvedControlUri)) {
+        if (!_isHttpOrHttpsUri(resolvedControlUri) ||
+            !isPrivateLanHost(resolvedControlUri.host)) {
           continue;
         }
 
@@ -205,15 +285,19 @@ class DlnaXmlCodec {
   }
 
   /// Builds a `SetAVTransportURI` SOAP envelope with properly escaped URL and
-  /// nested DIDL-Lite `object.item.videoItem` metadata.
+  /// nested DIDL-Lite `object.item.videoItem` metadata (or empty
+  /// `<CurrentURIMetaData></CurrentURIMetaData>` when [includeMetadata] is
+  /// `false`).
   static String buildSetAvTransportUriBody({
     required String serviceType,
     required String url,
     String title = '',
+    bool includeMetadata = true,
   }) {
     final escapedUrl = _escapeXml(url);
-    final didlXml = _buildDidlLiteXml(url: url, title: title);
-    final escapedDidl = _escapeXml(didlXml);
+    final escapedDidl = includeMetadata
+        ? _escapeXml(_buildDidlLiteXml(url: url, title: title))
+        : '';
     return buildSoapEnvelope(
       serviceType: serviceType,
       action: 'SetAVTransportURI',

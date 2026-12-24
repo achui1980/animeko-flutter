@@ -194,6 +194,7 @@ class DlnaDiscoveryService {
       if (uri == null || !uri.hasScheme || uri.host.isEmpty) return;
       final scheme = uri.scheme.toLowerCase();
       if (scheme != 'http' && scheme != 'https') return;
+      if (!isPrivateLanHost(uri.host)) return;
 
       final locationKey = uri.toString();
       if (completedLocations.contains(locationKey) ||
@@ -210,14 +211,9 @@ class DlnaDiscoveryService {
       }
 
       try {
-        final response = await _dio.get<String>(
-          locationKey,
-          options: Options(responseType: ResponseType.plain),
-        );
+        final body = await _fetchDeviceDescription(locationKey);
         completedLocations.add(locationKey);
-        if (closed) return;
-        final body = response.data;
-        if (body == null || body.isEmpty) return;
+        if (closed || body == null || body.isEmpty) return;
 
         final device = DlnaXmlCodec.parseDeviceDescription(
           body,
@@ -233,7 +229,10 @@ class DlnaDiscoveryService {
 
         if (discoveredDevices.add(device) && !controller.isClosed) {
           final sorted = discoveredDevices.toList()
-            ..sort((a, b) => a.friendlyName.compareTo(b.friendlyName));
+            ..sort((a, b) {
+              final byName = a.friendlyName.compareTo(b.friendlyName);
+              return byName != 0 ? byName : a.usn.compareTo(b.usn);
+            });
           controller.add(List<DlnaDevice>.unmodifiable(sorted));
         }
       } catch (_) {
@@ -248,7 +247,9 @@ class DlnaDiscoveryService {
 
     Future<void> start() async {
       acquireFuture = _multicastChannel.acquire();
-      await acquireFuture;
+      try {
+        await acquireFuture;
+      } catch (_) {}
       if (closed) return;
 
       try {
@@ -296,6 +297,28 @@ class DlnaDiscoveryService {
     );
 
     return controller.stream;
+  }
+
+  Future<String?> _fetchDeviceDescription(String url) async {
+    final cancelToken = CancelToken();
+    final response = await _dio.get<ResponseBody>(
+      url,
+      cancelToken: cancelToken,
+      options: Options(responseType: ResponseType.stream),
+    );
+    final stream = response.data?.stream;
+    if (stream == null) return null;
+
+    final builder = BytesBuilder(copy: false);
+    await for (final chunk in stream) {
+      if (builder.length + chunk.length > DlnaXmlCodec.maxDescriptionXmlBytes) {
+        cancelToken.cancel('DLNA description exceeded 512 KB');
+        return null;
+      }
+      builder.add(chunk);
+    }
+    if (builder.isEmpty) return null;
+    return utf8.decode(builder.takeBytes(), allowMalformed: true);
   }
 
   static String _buildMSearchRequest(String searchTarget) =>

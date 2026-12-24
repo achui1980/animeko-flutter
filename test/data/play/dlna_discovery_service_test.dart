@@ -370,5 +370,141 @@ void main() {
       final service = container.read(dlnaDiscoveryServiceProvider);
       expect(service, isA<DlnaDiscoveryService>());
     });
+
+    test(
+      'rejects public IP and external hostname LOCATION / controlURL, enforces 512 KB cap, tolerates acquire() failure, and tie-breaks equal friendlyName by usn',
+      () async {
+        final fakeSocket = _FakeDlnaUdpSocket();
+        final fetchedUrls = <String>[];
+        final oversizedPadding = 'X' * (512 * 1024 + 1024);
+
+        final dio = Dio()
+          ..httpClientAdapter = _StubHttpAdapter((options) {
+            final url = options.uri.toString();
+            fetchedUrls.add(url);
+            if (url == 'http://192.168.1.40:49152/ssrf-ip.xml') {
+              return ResponseBody.fromString(
+                _mediaRendererXml(
+                  udn: 'uuid:ssrf-ip',
+                  friendlyName: 'SSRF IP TV',
+                  controlUrl: 'http://8.8.8.8:80/upnp/control',
+                ),
+                200,
+              );
+            }
+            if (url == 'http://192.168.1.41:49152/ssrf-dns.xml') {
+              return ResponseBody.fromString(
+                _mediaRendererXml(
+                  udn: 'uuid:ssrf-dns',
+                  friendlyName: 'SSRF DNS TV',
+                  controlUrl: 'http://evil.example.com/upnp/control',
+                ),
+                200,
+              );
+            }
+            if (url == 'http://192.168.1.42:49152/huge.xml') {
+              return ResponseBody.fromString(
+                _mediaRendererXml(
+                  udn: 'uuid:huge-tv',
+                  friendlyName: 'Huge $oversizedPadding',
+                ),
+                200,
+              );
+            }
+            if (url == 'http://192.168.1.50:49152/tv-b.xml') {
+              return ResponseBody.fromString(
+                _mediaRendererXml(udn: 'uuid:tv-b', friendlyName: '小米电视'),
+                200,
+              );
+            }
+            if (url == 'http://192.168.1.51:49152/tv-a.xml') {
+              return ResponseBody.fromString(
+                _mediaRendererXml(udn: 'uuid:tv-a', friendlyName: '小米电视'),
+                200,
+              );
+            }
+            return ResponseBody.fromString('', 404);
+          });
+
+        final throwingAcquireChannel = _ThrowingAcquireMulticastChannel();
+        final service = DlnaDiscoveryService(
+          multicastChannel: throwingAcquireChannel,
+          dio: dio,
+          socketFactory: () async => fakeSocket,
+          resendDelay: const Duration(milliseconds: 50),
+        );
+
+        final snapshots = <List<DlnaDevice>>[];
+        final done = Completer<void>();
+        final sub = service
+            .discover(timeout: const Duration(milliseconds: 80))
+            .listen(snapshots.add, onDone: done.complete);
+        addTearDown(sub.cancel);
+
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+
+        // Public IP and DNS hostname LOCATION must be dropped before _dio.get!
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://8.8.8.8:1900/desc.xml\r\n'
+          'USN: uuid:public-ip::urn:schemas-upnp-org:service:AVTransport:1\r\n\r\n',
+        );
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://evil.example.com:1900/desc.xml\r\n'
+          'USN: uuid:evil-dns::urn:schemas-upnp-org:service:AVTransport:1\r\n\r\n',
+        );
+        // Private LAN LOCATIONs with malicious controlURL or >512 KB XML must be rejected after fetch.
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.40:49152/ssrf-ip.xml\r\n'
+          'USN: uuid:ssrf-ip\r\n\r\n',
+        );
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.41:49152/ssrf-dns.xml\r\n'
+          'USN: uuid:ssrf-dns\r\n\r\n',
+        );
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.42:49152/huge.xml\r\n'
+          'USN: uuid:huge-tv\r\n\r\n',
+        );
+        // Two valid devices with equal friendlyName emitted in reverse USN order (tv-b then tv-a).
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.50:49152/tv-b.xml\r\n'
+          'USN: uuid:tv-b\r\n\r\n',
+        );
+        fakeSocket.emitSsdpResponse(
+          'HTTP/1.1 200 OK\r\n'
+          'LOCATION: http://192.168.1.51:49152/tv-a.xml\r\n'
+          'USN: uuid:tv-a\r\n\r\n',
+        );
+
+        await done.future;
+
+        expect(fetchedUrls, isNot(contains('http://8.8.8.8:1900/desc.xml')));
+        expect(
+          fetchedUrls,
+          isNot(contains('http://evil.example.com:1900/desc.xml')),
+        );
+        expect(snapshots, isNotEmpty);
+        expect(snapshots.last.map((d) => d.usn).toList(), [
+          'uuid:tv-a',
+          'uuid:tv-b',
+        ]);
+      },
+    );
   });
+}
+
+class _ThrowingAcquireMulticastChannel extends AndroidMulticastChannel {
+  @override
+  Future<void> acquire() async {
+    throw StateError('custom acquire failure');
+  }
+
+  @override
+  Future<void> release() async {}
 }

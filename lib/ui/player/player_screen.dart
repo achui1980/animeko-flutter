@@ -150,6 +150,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   /// Optimistic local mirror of the active cast receiver's play/pause state.
   bool _castIsPlaying = true;
   bool _isCasting = false;
+  bool _castCompletionHandled = false;
   bool _modalSheetOpen = false;
   bool _suppressDuplicateCastFailedSnackBar = false;
   String? _lastPreparedCastUrl;
@@ -1003,8 +1004,9 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _clearSavedPosition() async {
+    final keySnapshot = _positionKey;
     final storage = await _storageFuture;
-    await storage.clearPosition(_positionKey);
+    await storage.clearPosition(keySnapshot);
   }
 
   Future<void> _maybeResumePosition() async {
@@ -1282,7 +1284,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       }
       return;
     }
-    unawaited(_savePosition());
+    final wasCastCompleted = _castCompletionHandled;
+    _castCompletionHandled = false;
+    if (!wasCastCompleted) {
+      unawaited(_savePosition());
+    }
     _btStatsTimer?.cancel();
     _btStatsTimer = null;
     _btStats = null;
@@ -1644,6 +1650,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       final initialPositionMs = currentCast.status == CastStatus.casting
           ? currentCast.positionMs
           : _player.state.position.inMilliseconds;
+      _suppressDuplicateCastFailedSnackBar = true;
       await ref
           .read(castControllerProvider.notifier)
           .startDlnaCast(
@@ -1652,14 +1659,12 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             title: _headerTitle(),
             positionMs: initialPositionMs,
           );
+      _suppressDuplicateCastFailedSnackBar = false;
     } catch (e) {
+      scheduleMicrotask(() {
+        _suppressDuplicateCastFailedSnackBar = false;
+      });
       if (!mounted) return;
-      _suppressDuplicateCastFailedSnackBar = true;
-      unawaited(
-        Future<void>.microtask(() {
-          _suppressDuplicateCastFailedSnackBar = false;
-        }),
-      );
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text('投屏启动失败：$e')));
@@ -1824,6 +1829,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   void _retry() {
     _openCandidateGeneration++;
     _isOpeningCandidate = false;
+    _castCompletionHandled = false;
     _crossEpisodeUndo = null;
     _pendingUndoRestore = null;
     _undoExpiryTimer?.cancel();
@@ -2040,6 +2046,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
   }
 
   Future<void> _openCandidate(MediaPlaybackSource source) async {
+    _castCompletionHandled = false;
     if (mounted) setState(() => _isBuffering = true);
     final playableUrl = await source.prepare();
     _startBtStatsPolling(source);
@@ -2049,7 +2056,10 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     final openGen = ++_openCandidateGeneration;
     _isOpeningCandidate = true;
     try {
-      await _player.open(Media(playableUrl, httpHeaders: source.headers));
+      await _player.open(
+        Media(playableUrl, httpHeaders: source.headers),
+        play: !_isCasting,
+      );
       unawaited(_refreshMpvSkipChapters(_player.state.duration));
       final prefs = _playbackPrefs ?? await _playbackPreferencesFuture;
       _playbackPrefs = prefs;
@@ -2103,6 +2113,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
     MediaPlaybackSource source, {
     required int initialPositionMs,
   }) async {
+    _castCompletionHandled = false;
     try {
       final resolved = await _resolveCastTarget(
         source,
@@ -2427,6 +2438,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
       if (next.status == CastStatus.casting &&
           (previous?.status != CastStatus.casting ||
               previous?.backend != next.backend)) {
+        _castCompletionHandled = false;
         if (_isMiniPlayer) {
           unawaited(_exitMiniPlayerIfNeeded());
         }
@@ -2468,6 +2480,11 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         if (mounted && _castIsPlaying != next.isPlaying) {
           setState(() => _castIsPlaying = next.isPlaying);
         }
+        if (next.isPlaying &&
+            next.durationMs > 0 &&
+            next.positionMs < next.durationMs) {
+          _castCompletionHandled = false;
+        }
         _checkAutoMarkForProgress(next.positionMs, next.durationMs);
         if (next.durationMs > 0) {
           final castDuration = Duration(milliseconds: next.durationMs);
@@ -2485,8 +2502,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
             duration: castDuration,
           );
         }
+        if (!_castCompletionHandled &&
+            next.durationMs > 0 &&
+            next.positionMs >= next.durationMs &&
+            !next.isPlaying) {
+          _castCompletionHandled = true;
+          unawaited(_clearSavedPosition());
+          unawaited(_maybePlayNextEpisode());
+        }
       } else if (previous?.status == CastStatus.casting &&
           next.status == CastStatus.idle) {
+        _castCompletionHandled = false;
         _lastPreparedCastUrl = null;
         final resumeMs = next.lastKnownPositionMs;
         if (resumeMs != null && resumeMs > 0) {
@@ -2500,6 +2526,7 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         _scheduleHideControls();
       } else if (next.status == CastStatus.failed &&
           previous?.status != CastStatus.failed) {
+        _castCompletionHandled = false;
         _lastPreparedCastUrl = null;
         if (!_suppressDuplicateCastFailedSnackBar) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -2510,8 +2537,17 @@ class _PlayerScreenState extends ConsumerState<PlayerScreen> {
         } else {
           _suppressDuplicateCastFailedSnackBar = false;
         }
-        unawaited(_player.play());
-        _syncWakelock(isPlaying: true);
+        if (previous?.status == CastStatus.casting) {
+          final resumeMs = next.lastKnownPositionMs;
+          if (resumeMs != null && resumeMs > 0) {
+            final resumeTarget = Duration(milliseconds: resumeMs);
+            _skipPromptEngine.onUserSeek(resumeTarget);
+            unawaited(_player.seek(resumeTarget));
+          }
+          unawaited(_player.play());
+          _syncWakelock(isPlaying: true);
+        }
+        unawaited(_syncPreparedCastCandidate());
       }
     });
 

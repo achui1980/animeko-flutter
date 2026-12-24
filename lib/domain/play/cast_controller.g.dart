@@ -50,7 +50,7 @@ final class CastControllerProvider
   }
 }
 
-String _$castControllerHash() => r'4a01fbea64858bacb87534f2326e23c36015cbe1';
+String _$castControllerHash() => r'e3c66543431f88d362312969d69c854a4374f868';
 
 /// Unifies AirPlay ([airPlayCastChannelProvider]) and DLNA
 /// ([dlnaCastEngineProvider]) lifecycle events and remote playback controls

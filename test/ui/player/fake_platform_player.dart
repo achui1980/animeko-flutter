@@ -13,6 +13,7 @@ class FakePlatformPlayer extends PlatformPlayer {
   bool throwOnPropertyAccess;
   bool disposed = false;
   Playable? lastOpened;
+  final List<bool> openPlayFlags = <bool>[];
   Uint8List? screenshotBytes;
   final Map<String, String> properties = <String, String>{};
   final List<Duration> seeks = <Duration>[];
@@ -22,6 +23,7 @@ class FakePlatformPlayer extends PlatformPlayer {
   @override
   Future<void> open(Playable playable, {bool play = true}) async {
     lastOpened = playable;
+    openPlayFlags.add(play);
     state = state.copyWith(playing: play, completed: false);
     playingController.add(play);
     completedController.add(false);

@@ -45,6 +45,7 @@ class DlnaCastEngine {
   int? _pendingInitialSeekMs;
   int _lastKnownPositionMs = 0;
   int _lastDurationMs = 0;
+  bool _lastIsPlaying = false;
   bool _hasObservedPlaying = false;
   DateTime _sessionStartedAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _disposed = false;
@@ -72,18 +73,58 @@ class DlnaCastEngine {
     _pendingInitialSeekMs = null;
     _lastKnownPositionMs = positionMs > 0 ? positionMs : 0;
     _lastDurationMs = 0;
+    _lastIsPlaying = true;
     _hasObservedPlaying = false;
+
+    if (previousDevice != null && previousDevice != device) {
+      unawaited(
+        _postSoapAction(
+          previousDevice,
+          'Stop',
+          DlnaXmlCodec.buildStopBody(serviceType: previousDevice.serviceType),
+        ).catchError((_) => ''),
+      );
+    }
 
     try {
       await _postSoapAction(
         device,
-        'SetAVTransportURI',
-        DlnaXmlCodec.buildSetAvTransportUriBody(
-          serviceType: device.serviceType,
-          url: url,
-          title: title,
-        ),
+        'Stop',
+        DlnaXmlCodec.buildStopBody(serviceType: device.serviceType),
       );
+    } catch (_) {
+      // Best-effort pre-Stop; many renderers return SOAP 500/701 when idle.
+    }
+    if (_disposed || gen != _sessionGen) return;
+
+    try {
+      try {
+        await _postSoapAction(
+          device,
+          'SetAVTransportURI',
+          DlnaXmlCodec.buildSetAvTransportUriBody(
+            serviceType: device.serviceType,
+            url: url,
+            title: title,
+          ),
+        );
+      } on DioException catch (e) {
+        if (_disposed || gen != _sessionGen) return;
+        final statusCode = e.response?.statusCode ?? 0;
+        final isSoapFaultOrBadResponse =
+            e.type == DioExceptionType.badResponse || statusCode >= 400;
+        if (!isSoapFaultOrBadResponse) rethrow;
+        await _postSoapAction(
+          device,
+          'SetAVTransportURI',
+          DlnaXmlCodec.buildSetAvTransportUriBody(
+            serviceType: device.serviceType,
+            url: url,
+            title: title,
+            includeMetadata: false,
+          ),
+        );
+      }
       if (_disposed || gen != _sessionGen) return;
 
       await _postSoapAction(
@@ -94,6 +135,7 @@ class DlnaCastEngine {
     } catch (error) {
       if (!_disposed && gen == _sessionGen) {
         _activeDevice = null;
+        _lastIsPlaying = false;
         _emit(
           CastEvent(type: CastEventType.failed, reason: 'DLNA 投屏启动失败：$error'),
         );
@@ -142,6 +184,7 @@ class DlnaCastEngine {
   Future<void> play() async {
     final device = _activeDevice;
     if (_disposed || device == null) return;
+    _lastIsPlaying = true;
     await _postSoapAction(
       device,
       'Play',
@@ -153,6 +196,7 @@ class DlnaCastEngine {
   Future<void> pause() async {
     final device = _activeDevice;
     if (_disposed || device == null) return;
+    _lastIsPlaying = false;
     await _postSoapAction(
       device,
       'Pause',
@@ -185,6 +229,7 @@ class DlnaCastEngine {
     _pollTimer = null;
     _pendingInitialSeekMs = null;
     _consecutivePollFailures = 0;
+    _lastIsPlaying = false;
 
     final device = _activeDevice;
     final lastPos = _lastKnownPositionMs;
@@ -255,6 +300,19 @@ class DlnaCastEngine {
         _hasObservedPlaying = true;
       }
 
+      switch (transportState) {
+        case DlnaTransportState.playing:
+          _lastIsPlaying = true;
+        case DlnaTransportState.paused:
+        case DlnaTransportState.stopped:
+        case DlnaTransportState.noMediaPresent:
+        case DlnaTransportState.other:
+          _lastIsPlaying = false;
+        case DlnaTransportState.transitioning:
+          // Preserve previous _lastIsPlaying while buffering/transitioning.
+          break;
+      }
+
       var retriedInitialSeek = false;
       final pendingSeekMs = _pendingInitialSeekMs;
       if (pendingSeekMs != null &&
@@ -281,7 +339,9 @@ class DlnaCastEngine {
       if (pos.trackDurationMs > 0) {
         _lastDurationMs = pos.trackDurationMs;
       }
-      if (!retriedInitialSeek) {
+      final holdingInitialSeekPosition =
+          _pendingInitialSeekMs != null || retriedInitialSeek;
+      if (!holdingInitialSeekPosition) {
         if (pos.relTimeMs > 0) {
           _lastKnownPositionMs = pos.relTimeMs;
         } else if ((transportState == DlnaTransportState.playing ||
@@ -296,6 +356,20 @@ class DlnaCastEngine {
           _now().difference(_sessionStartedAt) > _externalStopGraceWindow) {
         _pollTimer?.cancel();
         _pollTimer = null;
+        if (_lastDurationMs > 0 &&
+            _lastKnownPositionMs >= _lastDurationMs - 5000) {
+          _lastKnownPositionMs = _lastDurationMs;
+          _lastIsPlaying = false;
+          _emit(
+            CastEvent(
+              type: CastEventType.progress,
+              positionMs: _lastDurationMs,
+              durationMs: _lastDurationMs,
+              isPlaying: false,
+            ),
+          );
+          return;
+        }
         final lastPos = _lastKnownPositionMs;
         _activeDevice = null;
         _emit(
@@ -307,13 +381,13 @@ class DlnaCastEngine {
       _emit(
         CastEvent(
           type: CastEventType.progress,
-          positionMs: pos.relTimeMs,
+          positionMs: holdingInitialSeekPosition
+              ? _lastKnownPositionMs
+              : pos.relTimeMs,
           durationMs: pos.trackDurationMs > 0
               ? pos.trackDurationMs
               : _lastDurationMs,
-          isPlaying:
-              transportState == DlnaTransportState.playing ||
-              transportState == DlnaTransportState.transitioning,
+          isPlaying: _lastIsPlaying,
         ),
       );
     } catch (_) {

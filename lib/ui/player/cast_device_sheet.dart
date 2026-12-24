@@ -164,149 +164,141 @@ class _CastDeviceSheetState extends ConsumerState<CastDeviceSheet> {
                 ],
               ),
               const SizedBox(height: 8),
+              if (isCasting) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primaryContainer.withValues(alpha: 0.45),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: colorScheme.primary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.cast_connected_rounded,
+                        size: 20,
+                        color: colorScheme.primary,
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '当前正在投屏到 $activeDeviceLabel',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonalIcon(
+                        key: const Key('sheet-cast-disconnect-button'),
+                        onPressed:
+                            widget.onDisconnect ??
+                            () => unawaited(
+                              ref.read(castControllerProvider.notifier).stop(),
+                            ),
+                        icon: const Icon(Icons.link_off_rounded, size: 16),
+                        label: const Text('结束投屏'),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (showAirPlay) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF1E222B),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.12),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.airplay_rounded,
+                        size: 20,
+                        color: Colors.white70,
+                      ),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text(
+                          '系统隔空播放 (AirPlay)',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      AirPlayButton(
+                        visible: true,
+                        deferUntilRouteSettled: true,
+                        isCasting:
+                            isCasting &&
+                            castState.backend == CastBackend.airPlay,
+                        deviceName: castState.deviceName,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '局域网电视 / 盒子 (DLNA)',
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: colorScheme.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  if (_isScanning) ...[
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  TextButton.icon(
+                    key: const Key('cast-rescan-button'),
+                    onPressed: _startDiscovery,
+                    icon: const Icon(Icons.refresh_rounded, size: 16),
+                    label: const Text('重新扫描'),
+                  ),
+                ],
+              ),
               Flexible(
                 child: SingleChildScrollView(
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (isCasting) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: colorScheme.primaryContainer.withValues(
-                              alpha: 0.45,
-                            ),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: colorScheme.primary.withValues(
-                                alpha: 0.35,
-                              ),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.cast_connected_rounded,
-                                size: 20,
-                                color: colorScheme.primary,
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  '当前正在投屏到 $activeDeviceLabel',
-                                  style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              FilledButton.tonalIcon(
-                                key: const Key('sheet-cast-disconnect-button'),
-                                onPressed:
-                                    widget.onDisconnect ??
-                                    () => unawaited(
-                                      ref
-                                          .read(castControllerProvider.notifier)
-                                          .stop(),
-                                    ),
-                                icon: const Icon(
-                                  Icons.link_off_rounded,
-                                  size: 16,
-                                ),
-                                label: const Text('结束投屏'),
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      if (showAirPlay) ...[
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFF1E222B),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.12),
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              const Icon(
-                                Icons.airplay_rounded,
-                                size: 20,
-                                color: Colors.white70,
-                              ),
-                              const SizedBox(width: 10),
-                              const Expanded(
-                                child: Text(
-                                  '系统隔空播放 (AirPlay)',
-                                  style: TextStyle(
-                                    color: Colors.white,
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
-                              AirPlayButton(
-                                visible: true,
-                                deferUntilRouteSettled: true,
-                                isCasting:
-                                    isCasting &&
-                                    castState.backend == CastBackend.airPlay,
-                                deviceName: castState.deviceName,
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                      ],
-                      Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              '局域网电视 / 盒子 (DLNA)',
-                              style: theme.textTheme.titleSmall?.copyWith(
-                                color: colorScheme.primary,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          if (_isScanning) ...[
-                            const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          TextButton.icon(
-                            key: const Key('cast-rescan-button'),
-                            onPressed: _startDiscovery,
-                            icon: const Icon(Icons.refresh_rounded, size: 16),
-                            label: const Text('重新扫描'),
-                          ),
-                        ],
-                      ),
                       if (_devices.isNotEmpty)
                         for (final device in _devices)
                           Builder(
                             builder: (context) {
                               final subtitleText = _deviceSubtitle(device);
-                              final isActiveDlna =
-                                  isCasting &&
+                              final isActiveDevice =
+                                  castState.status == CastStatus.casting &&
                                   castState.backend == CastBackend.dlna &&
-                                  (activeDlnaDevice == device ||
-                                      castState.deviceName ==
-                                          device.friendlyName);
+                                  (activeDlnaDevice != null
+                                      ? activeDlnaDevice == device
+                                      : castState.deviceName ==
+                                            device.friendlyName);
                               return ListTile(
                                 dense: true,
                                 contentPadding: const EdgeInsets.symmetric(
@@ -317,7 +309,7 @@ class _CastDeviceSheetState extends ConsumerState<CastDeviceSheet> {
                                 ),
                                 leading: Icon(
                                   Icons.tv_rounded,
-                                  color: isActiveDlna
+                                  color: isActiveDevice
                                       ? colorScheme.primary
                                       : null,
                                 ),
@@ -325,9 +317,9 @@ class _CastDeviceSheetState extends ConsumerState<CastDeviceSheet> {
                                 subtitle: subtitleText != null
                                     ? Text(subtitleText)
                                     : null,
-                                selected: isActiveDlna,
+                                selected: isActiveDevice,
                                 trailing: Icon(
-                                  isActiveDlna
+                                  isActiveDevice
                                       ? Icons.check_rounded
                                       : Icons.chevron_right_rounded,
                                 ),

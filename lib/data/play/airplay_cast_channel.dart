@@ -42,6 +42,18 @@ class AirPlayCastChannel {
     await _methodChannel.invokeMethod('clearPreparedCast');
   }
 
+  /// Terminates any active AirPlay cast session and releases any pre-staged
+  /// `AVPlayerItem`.
+  Future<void> stopCast() async {
+    try {
+      await _methodChannel.invokeMethod<void>('stopCast');
+    } on MissingPluginException {
+      // Safe no-op on non-macOS platforms or headless test environments.
+    } on PlatformException {
+      // Best-effort native cast teardown.
+    }
+  }
+
   /// Starts casting [url] (with [headers], if any) on the native cast
   /// `AVPlayer`, seeking to [positionMs] before playing.
   Future<void> startCast({

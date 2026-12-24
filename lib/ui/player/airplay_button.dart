@@ -99,10 +99,15 @@ class _AirPlayButtonState extends ConsumerState<AirPlayButton> {
         animation == null ||
         animation.isCompleted;
     final effectiveVisible = widget.visible && isRouteSettled;
-    unawaited(_channel.setButtonVisible(effectiveVisible));
-    if (!effectiveVisible) return;
+    if (!effectiveVisible) {
+      unawaited(_channel.setButtonVisible(false));
+      return;
+    }
     final renderObject = _key.currentContext?.findRenderObject();
-    if (renderObject is! RenderBox || !renderObject.hasSize) return;
+    if (renderObject is! RenderBox || !renderObject.hasSize) {
+      unawaited(_channel.setButtonVisible(false));
+      return;
+    }
     final offset = renderObject.localToGlobal(Offset.zero);
     unawaited(
       _channel.setButtonFrame(
@@ -112,6 +117,7 @@ class _AirPlayButtonState extends ConsumerState<AirPlayButton> {
         height: renderObject.size.height,
       ),
     );
+    unawaited(_channel.setButtonVisible(true));
   }
 
   @override

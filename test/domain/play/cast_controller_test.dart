@@ -280,12 +280,17 @@ void main() {
     );
 
     test(
-      'play, pause, seek, and stop delegate to AirPlayCastChannel when backend is airPlay',
+      'play, pause, seek, and stop delegate to AirPlayCastChannel when backend is airPlay and ignore trailing deactivated(0)',
       () async {
         when(() => channel.play()).thenAnswer((_) async {});
         when(() => channel.pause()).thenAnswer((_) async {});
         when(() => channel.seek(any())).thenAnswer((_) async {});
-        when(() => channel.clearPreparedCast()).thenAnswer((_) async {});
+        when(() => channel.stopCast()).thenAnswer((_) async {
+          // Simulate native AVPlayer emitting deactivated(0) during stopCast.
+          eventController.add(
+            const CastEvent(type: CastEventType.deactivated, lastPositionMs: 0),
+          );
+        });
 
         final notifier = container.read(castControllerProvider.notifier);
         eventController.add(
@@ -318,7 +323,14 @@ void main() {
         verifyNever(() => dlnaEngine.seek(any()));
 
         await notifier.stop();
-        verify(() => channel.clearPreparedCast()).called(1);
+        // Also emit a trailing async deactivated(0) after stop() has completed.
+        eventController.add(
+          const CastEvent(type: CastEventType.deactivated, lastPositionMs: 0),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        verify(() => channel.stopCast()).called(1);
+        verifyNever(() => channel.clearPreparedCast());
         verifyNever(
           () => dlnaEngine.stop(emitDeactivated: any(named: 'emitDeactivated')),
         );
@@ -368,6 +380,7 @@ void main() {
         await notifier.stop();
         await Future<void>.delayed(Duration.zero);
         verify(() => dlnaEngine.stop(emitDeactivated: true)).called(1);
+        verifyNever(() => channel.stopCast());
         verifyNever(() => channel.clearPreparedCast());
 
         final state = container.read(castControllerProvider);
@@ -490,13 +503,10 @@ void main() {
         );
         observedStates.clear();
 
-        when(() => channel.clearPreparedCast()).thenAnswer((_) async {
-          // Simulate AirPlay emitting deactivated right as clearPreparedCast runs.
+        when(() => channel.stopCast()).thenAnswer((_) async {
+          // Simulate AirPlay emitting deactivated right as stopCast runs.
           eventController.add(
-            const CastEvent(
-              type: CastEventType.deactivated,
-              lastPositionMs: 30000,
-            ),
+            const CastEvent(type: CastEventType.deactivated, lastPositionMs: 0),
           );
         });
         when(
@@ -542,7 +552,8 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        verify(() => channel.clearPreparedCast()).called(1);
+        verify(() => channel.stopCast()).called(1);
+        verifyNever(() => channel.clearPreparedCast());
         verify(
           () => dlnaEngine.startCast(
             device: _sampleDlnaDevice,
@@ -576,7 +587,7 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
 
-        when(() => channel.clearPreparedCast()).thenAnswer((_) async {
+        when(() => channel.stopCast()).thenAnswer((_) async {
           eventController.add(
             const CastEvent(
               type: CastEventType.deactivated,
@@ -686,6 +697,7 @@ void main() {
         verifyNever(() => channel.play());
         verifyNever(() => channel.pause());
         verifyNever(() => channel.seek(any()));
+        verifyNever(() => channel.stopCast());
         verifyNever(() => channel.clearPreparedCast());
         verifyNever(
           () => channel.startCast(
@@ -708,6 +720,82 @@ void main() {
             positionMs: any(named: 'positionMs'),
           ),
         );
+      },
+    );
+
+    test(
+      'defensive cleanup: gates activeDlnaDevice on active DLNA casting, clears _lastDlnaDevice on stream error, and transitions synchronous AirPlay->DLNA startCast throws to failed',
+      () async {
+        when(() => dlnaEngine.activeDevice).thenReturn(null);
+        when(() => channel.stopCast()).thenAnswer((_) async {});
+        when(
+          () => dlnaEngine.startCast(
+            device: any(named: 'device'),
+            url: any(named: 'url'),
+            title: any(named: 'title'),
+            positionMs: any(named: 'positionMs'),
+          ),
+        ).thenAnswer((_) async {
+          dlnaEventController.add(
+            const CastEvent(
+              type: CastEventType.activated,
+              deviceName: '客厅小米电视',
+            ),
+          );
+        });
+
+        final notifier = container.read(castControllerProvider.notifier);
+        await notifier.startDlnaCast(
+          device: _sampleDlnaDevice,
+          url: 'https://cdn.example.com/ep1.mp4',
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(notifier.activeDlnaDevice, _sampleDlnaDevice);
+
+        // Stream error on DLNA clears _lastDlnaDevice and gates activeDlnaDevice to null.
+        dlnaEventController.addError(StateError('malformed dlna event'));
+        await Future<void>.delayed(Duration.zero);
+        expect(
+          container.read(castControllerProvider).status,
+          CastStatus.failed,
+        );
+        expect(notifier.activeDlnaDevice, isNull);
+
+        // Activate AirPlay, then simulate dlnaEngine.startCast throwing synchronously WITHOUT emitting failed.
+        eventController.add(
+          const CastEvent(
+            type: CastEventType.activated,
+            deviceName: 'Apple TV',
+          ),
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(notifier.activeDlnaDevice, isNull);
+
+        when(
+          () => dlnaEngine.startCast(
+            device: any(named: 'device'),
+            url: any(named: 'url'),
+            title: any(named: 'title'),
+            positionMs: any(named: 'positionMs'),
+          ),
+        ).thenThrow(StateError('sync soap error'));
+
+        await expectLater(
+          notifier.startDlnaCast(
+            device: _sampleDlnaDevice,
+            url: 'https://cdn.example.com/ep1.mp4',
+            positionMs: 48000,
+          ),
+          throwsStateError,
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        final state = container.read(castControllerProvider);
+        expect(state.status, CastStatus.failed);
+        expect(state.backend, isNull);
+        expect(state.errorMessage, contains('sync soap error'));
+        expect(state.lastKnownPositionMs, 48000);
+        expect(notifier.activeDlnaDevice, isNull);
       },
     );
   });

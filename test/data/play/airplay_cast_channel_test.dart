@@ -71,6 +71,29 @@ void main() {
       expect(calls.single.arguments, isNull);
     });
 
+    test('stopCast invokes the method channel with no args', () async {
+      await channel.stopCast();
+
+      expect(calls, hasLength(1));
+      expect(calls.single.method, 'stopCast');
+      expect(calls.single.arguments, isNull);
+    });
+
+    test(
+      'stopCast swallows MissingPluginException and PlatformException safely',
+      () async {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(methodChannel, null);
+        await expectLater(channel.stopCast(), completes);
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(methodChannel, (call) async {
+              throw PlatformException(code: 'native_err', message: 'boom');
+            });
+        await expectLater(channel.stopCast(), completes);
+      },
+    );
+
     test('play invokes the method channel with no args', () async {
       await channel.play();
       expect(calls.single.method, 'play');

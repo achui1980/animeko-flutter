@@ -16,6 +16,7 @@ part 'cast_controller.g.dart';
 @riverpod
 class CastController extends _$CastController {
   bool _switchingToDlna = false;
+  bool _stoppingAirPlay = false;
   DlnaDevice? _lastDlnaDevice;
 
   @override
@@ -24,6 +25,7 @@ class CastController extends _$CastController {
     // between popping PlayerScreen and pushing the next episode).
     ref.keepAlive();
     _switchingToDlna = false;
+    _stoppingAirPlay = false;
     _lastDlnaDevice = null;
 
     final airPlay = ref.watch(airPlayCastChannelProvider);
@@ -47,9 +49,11 @@ class CastController extends _$CastController {
 
   /// Currently connected DLNA device, if any.
   DlnaDevice? get activeDlnaDevice =>
-      ref.read(dlnaCastEngineProvider).activeDevice ?? _lastDlnaDevice;
+      state.status == CastStatus.casting && state.backend == CastBackend.dlna
+      ? (ref.read(dlnaCastEngineProvider).activeDevice ?? _lastDlnaDevice)
+      : null;
 
-  /// Starts casting [url] to [device] via DLNA, clearing any active AirPlay
+  /// Starts casting [url] to [device] via DLNA, stopping any active AirPlay
   /// session first without letting a transient AirPlay `deactivated` event
   /// clobber the incoming DLNA session.
   Future<void> startDlnaCast({
@@ -63,7 +67,7 @@ class CastController extends _$CastController {
     if (wasAirPlay) {
       _switchingToDlna = true;
       try {
-        await ref.read(airPlayCastChannelProvider).clearPreparedCast();
+        await ref.read(airPlayCastChannelProvider).stopCast();
       } catch (_) {
         // Best-effort cleanup of AirPlay session/staging before switching.
       }
@@ -78,9 +82,17 @@ class CastController extends _$CastController {
             title: title,
             positionMs: positionMs,
           );
-    } catch (_) {
+    } catch (e) {
       _lastDlnaDevice = null;
       if (_switchingToDlna) {
+        if (state.backend == CastBackend.airPlay) {
+          state = CastState(
+            status: CastStatus.failed,
+            errorMessage: e.toString(),
+            lastKnownPositionMs: positionMs,
+            isRoutePickerOpen: state.isRoutePickerOpen,
+          );
+        }
         unawaited(Future<void>.microtask(() => _switchingToDlna = false));
       }
       rethrow;
@@ -95,21 +107,40 @@ class CastController extends _$CastController {
     String title = '',
     int positionMs = 0,
   }) async {
+    final clampedPositionMs = positionMs < 0 ? 0 : positionMs;
     switch (state.backend) {
       case CastBackend.airPlay:
+        if (state.status == CastStatus.casting) {
+          state = state.copyWith(
+            positionMs: clampedPositionMs,
+            durationMs: 0,
+            isPlaying: true,
+          );
+        }
         await ref
             .read(airPlayCastChannelProvider)
-            .startCast(url: url, headers: headers, positionMs: positionMs);
+            .startCast(
+              url: url,
+              headers: headers,
+              positionMs: clampedPositionMs,
+            );
       case CastBackend.dlna:
         final device = activeDlnaDevice;
         if (device == null) return;
+        if (state.status == CastStatus.casting) {
+          state = state.copyWith(
+            positionMs: clampedPositionMs,
+            durationMs: 0,
+            isPlaying: true,
+          );
+        }
         await ref
             .read(dlnaCastEngineProvider)
             .startCast(
               device: device,
               url: url,
               title: title,
-              positionMs: positionMs,
+              positionMs: clampedPositionMs,
             );
       case null:
         return;
@@ -154,13 +185,17 @@ class CastController extends _$CastController {
     switch (state.backend) {
       case CastBackend.airPlay:
         final lastPos = state.positionMs;
-        final pickerOpen = state.isRoutePickerOpen;
-        await ref.read(airPlayCastChannelProvider).clearPreparedCast();
+        _stoppingAirPlay = true;
+        try {
+          await ref.read(airPlayCastChannelProvider).stopCast();
+        } finally {
+          _stoppingAirPlay = false;
+        }
         if (state.backend == CastBackend.airPlay) {
           state = CastState(
             status: CastStatus.idle,
             lastKnownPositionMs: lastPos,
-            isRoutePickerOpen: pickerOpen,
+            isRoutePickerOpen: state.isRoutePickerOpen,
           );
         }
       case CastBackend.dlna:
@@ -182,6 +217,7 @@ class CastController extends _$CastController {
           );
         }
         _switchingToDlna = false;
+        _stoppingAirPlay = false;
         final preserveProgress =
             state.backend == null || state.backend == sourceBackend;
         state = CastState(
@@ -194,7 +230,8 @@ class CastController extends _$CastController {
           isRoutePickerOpen: state.isRoutePickerOpen,
         );
       case CastEventType.deactivated:
-        if (_switchingToDlna && sourceBackend == CastBackend.airPlay) {
+        if ((_switchingToDlna || _stoppingAirPlay) &&
+            sourceBackend == CastBackend.airPlay) {
           return;
         }
         if (state.status != CastStatus.casting ||
@@ -209,7 +246,8 @@ class CastController extends _$CastController {
           isRoutePickerOpen: state.isRoutePickerOpen,
         );
       case CastEventType.failed:
-        if (_switchingToDlna && sourceBackend == CastBackend.airPlay) {
+        if ((_switchingToDlna || _stoppingAirPlay) &&
+            sourceBackend == CastBackend.airPlay) {
           return;
         }
         if (state.backend != null &&
@@ -224,10 +262,14 @@ class CastController extends _$CastController {
         state = CastState(
           status: CastStatus.failed,
           errorMessage: event.reason,
+          lastKnownPositionMs: state.status == CastStatus.failed
+              ? state.lastKnownPositionMs
+              : null,
           isRoutePickerOpen: state.isRoutePickerOpen,
         );
       case CastEventType.progress:
-        if (_switchingToDlna && sourceBackend == CastBackend.airPlay) {
+        if ((_switchingToDlna || _stoppingAirPlay) &&
+            sourceBackend == CastBackend.airPlay) {
           return;
         }
         if (state.status != CastStatus.casting ||
@@ -254,7 +296,8 @@ class CastController extends _$CastController {
     StackTrace stackTrace,
     CastBackend sourceBackend,
   ) {
-    if (_switchingToDlna && sourceBackend == CastBackend.airPlay) {
+    if ((_switchingToDlna || _stoppingAirPlay) &&
+        sourceBackend == CastBackend.airPlay) {
       return;
     }
     if (state.backend != null &&
@@ -263,6 +306,9 @@ class CastController extends _$CastController {
       return;
     }
     _switchingToDlna = false;
+    if (sourceBackend == CastBackend.dlna) {
+      _lastDlnaDevice = null;
+    }
     state = CastState(
       status: CastStatus.failed,
       errorMessage: error.toString(),

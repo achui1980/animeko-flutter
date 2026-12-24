@@ -266,6 +266,7 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
   final List<bool> buttonVisibilityCalls = <bool>[];
   final List<int> seekCallsMs = <int>[];
   int clearPreparedCalls = 0;
+  int stopCastCalls = 0;
 
   @override
   Stream<CastEvent> get events => controller.stream;
@@ -281,6 +282,19 @@ class _FakeAirPlayCastChannel implements AirPlayCastChannel {
   @override
   Future<void> clearPreparedCast() async {
     clearPreparedCalls++;
+  }
+
+  @override
+  Future<void> stopCast() async {
+    stopCastCalls++;
+    // Simulate trailing native deactivated(0) after replaceCurrentItem(nil).
+    Future<void>.microtask(() {
+      if (!controller.isClosed) {
+        controller.add(
+          const CastEvent(type: CastEventType.deactivated, lastPositionMs: 0),
+        );
+      }
+    });
   }
 
   @override
@@ -2811,7 +2825,12 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 50));
 
-        // 1. Simulate DLNA startup failure -> shows '投屏启动失败：...' SnackBar.
+        // 1. Pause local video first, then simulate DLNA startup failure:
+        //    must show ONLY ONE SnackBar and must NOT unpause local playback!
+        await player.pause();
+        await tester.pump();
+        expect(fakePlatform.state.playing, isFalse);
+
         dlnaCastEngine.startCastError = StateError('SOAP 500');
         await tester.tap(find.byKey(const Key('cast-top-bar-button')));
         await tester.pump();
@@ -2820,8 +2839,14 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
+        expect(find.byType(SnackBar), findsOneWidget);
         expect(find.textContaining('投屏启动失败：'), findsOneWidget);
         expect(find.byType(CastPlaceholder), findsNothing);
+        expect(fakePlatform.state.playing, isFalse);
+        ScaffoldMessenger.of(
+          tester.element(find.byType(PlayerScreen)),
+        ).hideCurrentSnackBar();
+        await tester.pump(const Duration(milliseconds: 300));
 
         // 2. Clear error and connect to DLNA -> emit progress at 95s -> switch to AirPlay -> starts AirPlay at 95s!
         dlnaCastEngine.startCastError = null;
@@ -2857,7 +2882,21 @@ void main() {
         expect(castChannel.startedPositionsMs, [95000]);
         expect(find.text('正在投屏到 Apple TV'), findsOneWidget);
 
-        // 3. Reopen CastDeviceSheet while casting and disconnect via sheet-cast-disconnect-button.
+        castChannel.controller.add(
+          const CastEvent(
+            type: CastEventType.progress,
+            positionMs: 110000,
+            durationMs: 1440000,
+            isPlaying: true,
+          ),
+        );
+        await tester.pump();
+
+        // 3. Reopen CastDeviceSheet while casting and disconnect via sheet-cast-disconnect-button:
+        //    invokes stopCast(), preserves resume at 110s despite trailing deactivated(0),
+        //    and re-stages prepareCast on macOS!
+        castChannel.preparedUrls.clear();
+        fakePlatform.seeks.clear();
         await tester.tap(find.byKey(const Key('cast-top-bar-button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
@@ -2867,9 +2906,92 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
 
+        expect(castChannel.stopCastCalls, 1);
         expect(find.byType(CastDeviceSheet), findsNothing);
         expect(find.byType(CastPlaceholder), findsNothing);
+        expect(fakePlatform.seeks, contains(const Duration(seconds: 110)));
         expect(fakePlatform.state.playing, isTrue);
+        if (Platform.isMacOS) {
+          expect(castChannel.preparedUrls, [
+            'https://cdn.example.com/ep1.m3u8',
+          ]);
+        }
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'DLNA natural episode EOF auto-advances to Episode 2 with play:false locally and re-casts onto TV without exiting cast mode',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({
+          'playback_position_$subjectId::xifan::第01集': 120000,
+        });
+        await tester.pumpWidget(
+          buildHarness(
+            initialEpisode: ep1,
+            overrideEpisodes: const [ep1, ep2],
+            overrideCandidatesByEpisode: const {
+              ep1: [
+                XifanPlaybackSource(url: 'https://cdn.example.com/ep1.m3u8'),
+              ],
+              ep2: [
+                XifanPlaybackSource(url: 'https://cdn.example.com/ep2.m3u8'),
+              ],
+            },
+            overrideDlnaDiscoveryService: _FakeDlnaDiscoveryService(const [
+              xiaomiTv,
+            ]),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 50));
+
+        await tester.tap(find.byKey(const Key('cast-top-bar-button')));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.tap(find.text('客厅小米电视'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+
+        expect(dlnaCastEngine.startCastCalls, hasLength(1));
+        expect(find.byType(CastPlaceholder), findsOneWidget);
+
+        fakePlatform.openPlayFlags.clear();
+
+        // Emit natural DLNA EOF progress snapshot (positionMs == durationMs, isPlaying: false).
+        dlnaCastEngine.emit(
+          const CastEvent(
+            type: CastEventType.progress,
+            positionMs: 1440000,
+            durationMs: 1440000,
+            isPlaying: false,
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 80));
+
+        // Episode 2 opened with play: false (zero local audio blip) and cast onto TV at 0ms without dropping cast mode!
+        expect(fakePlatform.openPlayFlags, [false]);
+        expect(fakePlatform.state.playing, isFalse);
+        expect(dlnaCastEngine.stopCalls, 0);
+        expect(dlnaCastEngine.startCastCalls, hasLength(2));
+        expect(
+          dlnaCastEngine.startCastCalls.last.url,
+          'https://cdn.example.com/ep2.m3u8',
+        );
+        expect(dlnaCastEngine.startCastCalls.last.positionMs, 0);
+        expect(dlnaCastEngine.startCastCalls.last.device, xiaomiTv);
+        expect(find.byType(CastPlaceholder), findsOneWidget);
+        expect(find.textContaining('第02集'), findsOneWidget);
+
+        // Episode 1's saved resume position was cleared (not overwritten with 1440000).
+        final prefs = await SharedPreferences.getInstance();
+        expect(
+          prefs.getInt('playback_position_$subjectId::xifan::第01集'),
+          isNull,
+        );
 
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pump();

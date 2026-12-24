@@ -222,34 +222,39 @@ void main() {
 
         expect(engine.activeDevice, device);
         expect(server.calls.map((c) => c.action).toList(), [
+          'Stop',
           'SetAVTransportURI',
           'Play',
           'Seek',
         ]);
         expect(
           server.calls[0].soapActionHeader,
+          '"urn:schemas-upnp-org:service:AVTransport:1#Stop"',
+        );
+        expect(
+          server.calls[1].soapActionHeader,
           '"urn:schemas-upnp-org:service:AVTransport:1#SetAVTransportURI"',
         );
-        expect(server.calls[0].contentTypeHeader, contains('text/xml'));
+        expect(server.calls[1].contentTypeHeader, contains('text/xml'));
         expect(
-          server.calls[0].contentTypeHeader.toLowerCase(),
+          server.calls[1].contentTypeHeader.toLowerCase(),
           contains('utf-8'),
         );
         expect(
-          server.calls[0].body,
+          server.calls[1].body,
           contains('https://cdn.example.com/ep1.m3u8?a=1&amp;b=2'),
         );
-        expect(server.calls[0].body, contains('葬送的芙莉莲 第01话'));
+        expect(server.calls[1].body, contains('葬送的芙莉莲 第01话'));
         expect(
-          server.calls[1].soapActionHeader,
+          server.calls[2].soapActionHeader,
           '"urn:schemas-upnp-org:service:AVTransport:1#Play"',
         );
         expect(
-          server.calls[2].soapActionHeader,
+          server.calls[3].soapActionHeader,
           '"urn:schemas-upnp-org:service:AVTransport:1#Seek"',
         );
-        expect(server.calls[2].body, contains('<Unit>REL_TIME</Unit>'));
-        expect(server.calls[2].body, contains('<Target>00:01:30</Target>'));
+        expect(server.calls[3].body, contains('<Unit>REL_TIME</Unit>'));
+        expect(server.calls[3].body, contains('<Target>00:01:30</Target>'));
 
         await Future<void>.delayed(Duration.zero);
         expect(events, hasLength(1));
@@ -267,6 +272,7 @@ void main() {
         );
         await Future<void>.delayed(Duration.zero);
         expect(server.calls.map((c) => c.action).toList(), [
+          'Stop',
           'SetAVTransportURI',
           'Play',
         ]);
@@ -712,8 +718,11 @@ void main() {
     );
 
     test(
-      'switching to a different DLNA device emits activated for the new device without spurious deactivated',
+      'switching to a different DLNA device sends Stop to previousDevice and emits activated for the new device without spurious deactivated',
       () async {
+        final serverB = await _FakeUpnpAvTransportServer.bind();
+        addTearDown(serverB.close);
+
         final engine = DlnaCastEngine(pollInterval: const Duration(hours: 1));
         addTearDown(engine.dispose);
 
@@ -725,7 +734,7 @@ void main() {
           usn: 'uuid:tv-a',
           friendlyName: '客厅小米电视',
         );
-        final deviceB = server.createDevice(
+        final deviceB = serverB.createDevice(
           usn: 'uuid:tv-b',
           friendlyName: '卧室索尼电视',
         );
@@ -734,18 +743,182 @@ void main() {
           device: deviceA,
           url: 'https://cdn.example.com/ep1.m3u8',
         );
+        server.calls.clear();
+
         await engine.startCast(
           device: deviceB,
           url: 'https://cdn.example.com/ep1.m3u8',
         );
-        await Future<void>.delayed(Duration.zero);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
 
+        // Previous deviceA received best-effort Stop, and deviceB received pre-Stop + SetAVTransportURI + Play.
+        expect(server.calls.map((c) => c.action).toList(), ['Stop']);
+        expect(serverB.calls.map((c) => c.action).toList(), [
+          'Stop',
+          'SetAVTransportURI',
+          'Play',
+        ]);
         expect(engine.activeDevice, deviceB);
         expect(events.map((e) => e.type).toList(), [
           CastEventType.activated,
           CastEventType.activated,
         ]);
         expect(events.map((e) => e.deviceName).toList(), ['客厅小米电视', '卧室索尼电视']);
+      },
+    );
+
+    test(
+      'retries SetAVTransportURI with empty CurrentURIMetaData when DIDL-Lite metadata is rejected with SOAP 500',
+      () async {
+        var setUriAttempts = 0;
+        server.onSoapCall = (call) {
+          if (call.action == 'SetAVTransportURI') {
+            setUriAttempts++;
+            // Fail first attempt (non-empty DIDL-Lite), accept second attempt (empty metadata).
+            server.failSetAvTransportUri = call.body.contains('DIDL-Lite');
+          }
+        };
+
+        final engine = DlnaCastEngine(pollInterval: const Duration(hours: 1));
+        addTearDown(engine.dispose);
+
+        final events = <CastEvent>[];
+        final sub = engine.events.listen(events.add);
+        addTearDown(sub.cancel);
+
+        final device = server.createDevice();
+        await engine.startCast(
+          device: device,
+          url: 'https://cdn.example.com/ep1.mp4',
+          title: '第01话',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(setUriAttempts, 2);
+        expect(engine.activeDevice, device);
+        expect(server.calls.map((c) => c.action).toList(), [
+          'Stop',
+          'SetAVTransportURI',
+          'SetAVTransportURI',
+          'Play',
+        ]);
+        expect(server.calls[1].body, contains('DIDL-Lite'));
+        expect(
+          server.calls[2].body,
+          contains('<CurrentURIMetaData></CurrentURIMetaData>'),
+        );
+        expect(events.map((e) => e.type).toList(), [CastEventType.activated]);
+      },
+    );
+
+    test(
+      'preserves initial resume positionMs across TRANSITIONING polls when TV reports relTime = 00:00:01',
+      () async {
+        server
+          ..applySeekToRelTime = false
+          ..relTime = '00:00:01'
+          ..trackDuration = '00:24:00'
+          ..transportState = 'TRANSITIONING';
+
+        final engine = DlnaCastEngine(
+          pollInterval: const Duration(milliseconds: 35),
+        );
+        addTearDown(engine.dispose);
+
+        final progressCompleter = Completer<CastEvent>();
+        final deactivatedCompleter = Completer<CastEvent>();
+        final sub = engine.events.listen((event) {
+          if (event.type == CastEventType.progress &&
+              !progressCompleter.isCompleted) {
+            progressCompleter.complete(event);
+          }
+          if (event.type == CastEventType.deactivated &&
+              !deactivatedCompleter.isCompleted) {
+            deactivatedCompleter.complete(event);
+          }
+        });
+        addTearDown(sub.cancel);
+
+        await engine.startCast(
+          device: server.createDevice(),
+          url: 'https://cdn.example.com/ep1.m3u8',
+          positionMs: 900000, // 15:00
+        );
+
+        final progress = await progressCompleter.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(progress.positionMs, 900000);
+
+        await engine.stop();
+        final deactivated = await deactivatedCompleter.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(deactivated.lastPositionMs, 900000);
+      },
+    );
+
+    test(
+      'natural EOF STOPPED within last 5s keeps activeDevice, cancels polling, and emits progress(durationMs, isPlaying: false)',
+      () async {
+        var fakeNow = DateTime.utc(2026, 12, 24, 12, 0, 0);
+        server
+          ..relTime = '00:23:57'
+          ..trackDuration = '00:24:00'
+          ..transportState = 'PLAYING';
+
+        final engine = DlnaCastEngine(
+          pollInterval: const Duration(milliseconds: 35),
+          now: () => fakeNow,
+        );
+        addTearDown(engine.dispose);
+
+        final events = <CastEvent>[];
+        final firstPlayingPoll = Completer<void>();
+        final eofProgress = Completer<CastEvent>();
+        final sub = engine.events.listen((event) {
+          events.add(event);
+          if (event.type == CastEventType.progress) {
+            if ((event.isPlaying ?? false) && !firstPlayingPoll.isCompleted) {
+              firstPlayingPoll.complete();
+            } else if (!(event.isPlaying ?? true) &&
+                event.positionMs == 1440000 &&
+                !eofProgress.isCompleted) {
+              eofProgress.complete(event);
+            }
+          }
+        });
+        addTearDown(sub.cancel);
+
+        final device = server.createDevice();
+        await engine.startCast(
+          device: device,
+          url: 'https://cdn.example.com/ep1.m3u8',
+        );
+        await firstPlayingPoll.future.timeout(const Duration(seconds: 2));
+
+        // Advance past 5s grace window and simulate TV finishing episode (STOPPED with RelTime reset to 00:00:00).
+        fakeNow = fakeNow.add(const Duration(seconds: 10));
+        server
+          ..relTime = '00:00:00'
+          ..transportState = 'STOPPED';
+
+        final eof = await eofProgress.future.timeout(
+          const Duration(seconds: 2),
+        );
+        expect(eof.positionMs, 1440000);
+        expect(eof.durationMs, 1440000);
+        expect(eof.isPlaying, isFalse);
+        expect(engine.activeDevice, device);
+        expect(
+          events.where((e) => e.type == CastEventType.deactivated),
+          isEmpty,
+        );
+
+        // Verify polling is cancelled until next episode startCast.
+        final callsAfterEof = server.calls.length;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(server.calls, hasLength(callsAfterEof));
       },
     );
   });
