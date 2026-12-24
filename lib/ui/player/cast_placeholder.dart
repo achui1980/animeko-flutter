@@ -1,10 +1,8 @@
 import 'package:flutter/material.dart';
 
-/// Shown in place of the local `media_kit` video while
-/// `CastController`'s state has a casting status. Play/pause/seek and episode
-/// switches here are forwarded to the remote cast session by `PlayerScreen`
-/// while the top-right `投屏中` capsule handles switching or disconnecting the
-/// AirPlay receiver.
+/// Shown in place of the local `media_kit` video while `CastController` has an
+/// active casting session. Play/pause/seek, episode switches, and disconnect
+/// actions here are forwarded to the remote cast session by `PlayerScreen`.
 class CastPlaceholder extends StatelessWidget {
   const CastPlaceholder({
     super.key,
@@ -17,6 +15,7 @@ class CastPlaceholder extends StatelessWidget {
     this.onPreviousEpisode,
     this.onNextEpisode,
     this.onOpenEpisodes,
+    this.onDisconnect,
   });
 
   final String deviceName;
@@ -28,6 +27,7 @@ class CastPlaceholder extends StatelessWidget {
   final VoidCallback? onPreviousEpisode;
   final VoidCallback? onNextEpisode;
   final VoidCallback? onOpenEpisodes;
+  final VoidCallback? onDisconnect;
 
   @override
   Widget build(BuildContext context) {
@@ -68,7 +68,7 @@ class CastPlaceholder extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             const Text(
-              '点击右上角「投屏中」胶囊可切换设备或结束投屏',
+              '点击下方“结束投屏”或右上角投屏按钮可切回本机播放',
               style: TextStyle(color: Colors.white54, fontSize: 12.5),
               textAlign: TextAlign.center,
             ),
@@ -125,20 +125,49 @@ class CastPlaceholder extends StatelessWidget {
               '${_formatDuration(position)} / ${_formatDuration(duration)}',
               style: const TextStyle(color: Colors.white70, fontSize: 13),
             ),
-            if (onOpenEpisodes != null) ...[
+            if (onOpenEpisodes != null || onDisconnect != null) ...[
               const SizedBox(height: 16),
-              OutlinedButton.icon(
-                onPressed: onOpenEpisodes,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 8,
-                  ),
-                ),
-                icon: const Icon(Icons.playlist_play_rounded, size: 18),
-                label: const Text('选集 / 换源'),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                alignment: WrapAlignment.center,
+                children: [
+                  if (onOpenEpisodes != null)
+                    OutlinedButton.icon(
+                      onPressed: onOpenEpisodes,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.28),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                      ),
+                      icon: const Icon(Icons.playlist_play_rounded, size: 18),
+                      label: const Text('选集 / 换源'),
+                    ),
+                  if (onDisconnect != null)
+                    OutlinedButton.icon(
+                      key: const Key('cast-disconnect-button'),
+                      onPressed: onDisconnect,
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: const Color(0xFFFF8A80),
+                        side: BorderSide(
+                          color: const Color(
+                            0xFFFF8A80,
+                          ).withValues(alpha: 0.45),
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 8,
+                        ),
+                      ),
+                      icon: const Icon(Icons.cast_connected_rounded, size: 18),
+                      label: const Text('结束投屏'),
+                    ),
+                ],
               ),
             ],
           ],

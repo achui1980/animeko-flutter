@@ -13,6 +13,7 @@ void main() {
     VoidCallback? onPreviousEpisode,
     VoidCallback? onNextEpisode,
     VoidCallback? onOpenEpisodes,
+    VoidCallback? onDisconnect,
     ValueChanged<Duration>? onSeek,
   }) {
     return MaterialApp(
@@ -26,6 +27,7 @@ void main() {
           onPreviousEpisode: onPreviousEpisode,
           onNextEpisode: onNextEpisode,
           onOpenEpisodes: onOpenEpisodes,
+          onDisconnect: onDisconnect,
           onSeek: onSeek ?? (_) {},
         ),
       ),
@@ -37,7 +39,7 @@ void main() {
   ) async {
     await tester.pumpWidget(buildPlaceholder(deviceName: '客厅电视'));
     expect(find.text('正在投屏到 客厅电视'), findsOneWidget);
-    expect(find.textContaining('右上角'), findsOneWidget);
+    expect(find.text('点击下方“结束投屏”或右上角投屏按钮可切回本机播放'), findsOneWidget);
   });
 
   testWidgets('shows play icon when paused and pause icon when playing', (
@@ -76,6 +78,30 @@ void main() {
     expect(nextTapped, isTrue);
     expect(episodesTapped, isTrue);
   });
+
+  testWidgets(
+    'renders cast-disconnect-button when onDisconnect is provided and invokes it on tap',
+    (tester) async {
+      await tester.pumpWidget(buildPlaceholder());
+      expect(find.byKey(const Key('cast-disconnect-button')), findsNothing);
+
+      var disconnected = false;
+      await tester.pumpWidget(
+        buildPlaceholder(
+          onOpenEpisodes: () {},
+          onDisconnect: () => disconnected = true,
+        ),
+      );
+
+      final disconnectButton = find.byKey(const Key('cast-disconnect-button'));
+      expect(disconnectButton, findsOneWidget);
+      expect(find.text('结束投屏'), findsOneWidget);
+      expect(find.text('选集 / 换源'), findsOneWidget);
+
+      await tester.tap(disconnectButton);
+      expect(disconnected, isTrue);
+    },
+  );
 
   testWidgets('dragging the progress bar invokes onSeek', (tester) async {
     Duration? seekedTo;

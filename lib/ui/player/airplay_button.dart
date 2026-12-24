@@ -6,9 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/play/airplay_cast_channel.dart';
 
-/// Renders the visual AirPlay capsule in [PlayerTopBar] and synchronizes its
-/// exact global bounding box and visibility with the native macOS
-/// `AVRoutePickerView` child window (`macos/Runner/AirPlayButtonOverlay.swift`).
+/// Renders the visual AirPlay capsule and synchronizes its exact global
+/// bounding box and visibility with the native macOS `AVRoutePickerView`
+/// overlay (`macos/Runner/AirPlayButtonOverlay.swift`).
 ///
 /// On macOS, the native `AVRoutePickerView` spans the full capsule rectangle at
 /// near-zero opacity so clicking anywhere on the icon or label opens the
@@ -20,11 +20,18 @@ class AirPlayButton extends ConsumerStatefulWidget {
     required this.visible,
     this.isCasting = false,
     this.deviceName,
+    this.deferUntilRouteSettled = false,
   });
 
   final bool visible;
   final bool isCasting;
   final String? deviceName;
+
+  /// When `true` (e.g. inside a modal bottom sheet), keeps the native macOS
+  /// `AVRoutePickerView` hidden while the enclosing [ModalRoute] entrance/exit
+  /// animation is in flight, only reporting `true` visibility and frame once
+  /// the route animation reaches [AnimationStatus.completed].
+  final bool deferUntilRouteSettled;
 
   @override
   ConsumerState<AirPlayButton> createState() => _AirPlayButtonState();
@@ -33,27 +40,67 @@ class AirPlayButton extends ConsumerStatefulWidget {
 class _AirPlayButtonState extends ConsumerState<AirPlayButton> {
   final _key = GlobalKey();
 
-  // Captured during build() rather than read in dispose(): with Riverpod
-  // 3.x, calling `ref.read`/`ref.watch` once a ConsumerStatefulElement is
-  // unmounting throws a StateError.
+  // Captured during lifecycle/build rather than read in dispose(): with
+  // Riverpod 3.x, calling `ref.read`/`ref.watch` once a ConsumerStatefulElement
+  // is unmounting throws a StateError.
   late AirPlayCastChannel _channel;
+  Animation<double>? _routeAnimation;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _channel = ref.read(airPlayCastChannelProvider);
+    _updateRouteAnimationSubscription();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncNativeOverlay());
+  }
 
   @override
   void didUpdateWidget(AirPlayButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+    _updateRouteAnimationSubscription();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncNativeOverlay());
   }
 
   @override
   void dispose() {
+    _routeAnimation?.removeStatusListener(_handleRouteAnimationStatus);
+    _routeAnimation = null;
     unawaited(_channel.setButtonVisible(false));
     super.dispose();
   }
 
-  void _report() {
+  void _updateRouteAnimationSubscription() {
+    final nextAnimation = widget.deferUntilRouteSettled
+        ? ModalRoute.of(context)?.animation
+        : null;
+    if (identical(_routeAnimation, nextAnimation)) {
+      return;
+    }
+    _routeAnimation?.removeStatusListener(_handleRouteAnimationStatus);
+    _routeAnimation = nextAnimation;
+    _routeAnimation?.addStatusListener(_handleRouteAnimationStatus);
+  }
+
+  void _handleRouteAnimationStatus(AnimationStatus status) {
     if (!mounted) return;
-    unawaited(_channel.setButtonVisible(widget.visible));
-    if (!widget.visible) return;
+    if (status == AnimationStatus.completed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _syncNativeOverlay());
+      WidgetsBinding.instance.ensureVisualUpdate();
+    } else {
+      unawaited(_channel.setButtonVisible(false));
+    }
+  }
+
+  void _syncNativeOverlay() {
+    if (!mounted) return;
+    final animation = _routeAnimation;
+    final isRouteSettled =
+        !widget.deferUntilRouteSettled ||
+        animation == null ||
+        animation.isCompleted;
+    final effectiveVisible = widget.visible && isRouteSettled;
+    unawaited(_channel.setButtonVisible(effectiveVisible));
+    if (!effectiveVisible) return;
     final renderObject = _key.currentContext?.findRenderObject();
     if (renderObject is! RenderBox || !renderObject.hasSize) return;
     final offset = renderObject.localToGlobal(Offset.zero);
@@ -70,7 +117,7 @@ class _AirPlayButtonState extends ConsumerState<AirPlayButton> {
   @override
   Widget build(BuildContext context) {
     _channel = ref.watch(airPlayCastChannelProvider);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _report());
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncNativeOverlay());
 
     if (!widget.visible) {
       return SizedBox.shrink(key: _key);

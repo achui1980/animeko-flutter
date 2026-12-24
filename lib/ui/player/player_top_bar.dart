@@ -1,12 +1,11 @@
 // lib/ui/player/player_top_bar.dart
 import 'package:flutter/material.dart';
 
-import 'airplay_button.dart';
-
 /// Top bar for [PlayerScreen], pairing navigation + episode/source context on
-/// the left with a dedicated AirPlay cast capsule in the top-right corner.
+/// the left with a dedicated cross-platform cast capsule in the top-right
+/// corner.
 ///
-/// Low-frequency tools (such as screenshot) live in [PlayerBottomBar]'s
+/// Low-frequency tools (such as screenshot) live in `PlayerBottomBar`'s
 /// overflow menu so the top-right corner stays exclusively reserved for
 /// casting status and device switching.
 class PlayerTopBar extends StatelessWidget {
@@ -18,6 +17,7 @@ class PlayerTopBar extends StatelessWidget {
     required this.castButtonVisible,
     this.isCasting = false,
     this.castingDeviceName,
+    this.onOpenCastSheet,
     this.onUnsupportedCastTap,
   });
 
@@ -25,19 +25,22 @@ class PlayerTopBar extends StatelessWidget {
   final String? sourceBadge;
   final VoidCallback onBack;
 
-  /// Whether a cast-eligible playback candidate is available and the native
-  /// `AVRoutePickerView` overlay should be active.
+  /// Whether a cast-eligible playback candidate is available and the cast
+  /// capsule should be shown.
   final bool castButtonVisible;
 
-  /// Whether AirPlay external playback is currently active.
+  /// Whether AirPlay or DLNA external playback is currently active.
   final bool isCasting;
 
-  /// Connected AirPlay receiver name when [isCasting] is `true`.
+  /// Connected AirPlay or DLNA receiver name when [isCasting] is `true`.
   final String? castingDeviceName;
 
-  /// Shown as a muted `不可投屏` capsule on macOS when [castButtonVisible] is
-  /// `false` because the current source (e.g. Anime1 cookie stream or Mikan BT)
-  /// cannot be directly cast via URL, giving one-tap guidance to switch sources.
+  /// Opens `CastDeviceSheet` when the user taps the cast capsule.
+  final VoidCallback? onOpenCastSheet;
+
+  /// Shown as a muted `不可投屏` capsule when [castButtonVisible] is `false`
+  /// because the current source cannot be cast (e.g. LAN proxy unavailable),
+  /// giving one-tap guidance to switch sources.
   final VoidCallback? onUnsupportedCastTap;
 
   @override
@@ -113,14 +116,16 @@ class PlayerTopBar extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(width: 8),
-                Flexible(
-                  flex: 0,
-                  child: AirPlayButton(
-                    visible: castButtonVisible,
-                    isCasting: isCasting,
-                    deviceName: castingDeviceName,
+                if (castButtonVisible)
+                  Flexible(
+                    flex: 0,
+                    child: _CastTopBarCapsule(
+                      key: const Key('cast-top-bar-button'),
+                      isCasting: isCasting,
+                      castingDeviceName: castingDeviceName,
+                      onTap: onOpenCastSheet,
+                    ),
                   ),
-                ),
                 if (!castButtonVisible && onUnsupportedCastTap != null)
                   Tooltip(
                     message: '当前片源不支持直接投屏，点击查看切换说明',
@@ -144,7 +149,7 @@ class PlayerTopBar extends StatelessWidget {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                Icons.airplay_rounded,
+                                Icons.cast_rounded,
                                 size: 15,
                                 color: Colors.white54,
                               ),
@@ -172,6 +177,80 @@ class PlayerTopBar extends StatelessWidget {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+}
+
+class _CastTopBarCapsule extends StatelessWidget {
+  const _CastTopBarCapsule({
+    super.key,
+    required this.isCasting,
+    this.castingDeviceName,
+    this.onTap,
+  });
+
+  final bool isCasting;
+  final String? castingDeviceName;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final trimmedDevice = castingDeviceName?.trim();
+    final label = isCasting
+        ? (trimmedDevice != null && trimmedDevice.isNotEmpty
+              ? '投屏中 · $trimmedDevice'
+              : '投屏中')
+        : '投屏';
+
+    final backgroundColor = isCasting
+        ? const Color(0xFF0A84FF)
+        : Colors.white.withValues(alpha: 0.14);
+    final borderColor = isCasting
+        ? const Color(0xFF64D2FF)
+        : Colors.white.withValues(alpha: 0.28);
+
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 220),
+      child: Material(
+        color: backgroundColor,
+        borderRadius: BorderRadius.circular(17),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(17),
+          onTap: onTap,
+          child: Container(
+            height: 34,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(17),
+              border: Border.all(color: borderColor, width: 1),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  isCasting ? Icons.cast_connected_rounded : Icons.cast_rounded,
+                  size: 16,
+                  color: Colors.white,
+                ),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

@@ -7,9 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   testWidgets(
-    'shows title, source badge, and dedicates right corner exclusively to AirPlay capsule',
+    'shows title, source badge, and unified cast capsule that opens CastDeviceSheet on tap',
     (tester) async {
       var backTapped = false;
+      var castSheetOpened = false;
 
       await tester.pumpWidget(
         ProviderScope(
@@ -20,6 +21,7 @@ void main() {
                 sourceBadge: '稀饭动漫',
                 onBack: () => backTapped = true,
                 castButtonVisible: true,
+                onOpenCastSheet: () => castSheetOpened = true,
               ),
             ),
           ),
@@ -29,9 +31,17 @@ void main() {
       expect(find.text('葬送的芙莉莲 · 01'), findsOneWidget);
       expect(find.byKey(const Key('player-source-badge')), findsOneWidget);
       expect(find.text('稀饭动漫'), findsOneWidget);
-      expect(find.text('AirPlay 投屏'), findsOneWidget);
-      // Screenshot icon no longer crowds the top bar next to AirPlay.
+      expect(find.byType(AirPlayButton), findsNothing);
+
+      final castButton = find.byKey(const Key('cast-top-bar-button'));
+      expect(castButton, findsOneWidget);
+      expect(find.text('投屏'), findsOneWidget);
+      expect(find.byIcon(Icons.cast_rounded), findsOneWidget);
+      // Screenshot icon no longer crowds the top bar next to cast button.
       expect(find.byIcon(Icons.camera_alt), findsNothing);
+
+      await tester.tap(castButton);
+      expect(castSheetOpened, isTrue);
 
       await tester.tap(find.byIcon(Icons.arrow_back));
       expect(backTapped, isTrue);
@@ -68,9 +78,10 @@ void main() {
     },
   );
 
-  testWidgets('renders active casting device status in AirPlay capsule', (
+  testWidgets('renders active casting device status in top-bar cast capsule', (
     tester,
   ) async {
+    var castSheetOpened = false;
     await tester.pumpWidget(
       ProviderScope(
         child: MaterialApp(
@@ -81,14 +92,20 @@ void main() {
               castButtonVisible: true,
               isCasting: true,
               castingDeviceName: 'Apple TV',
+              onOpenCastSheet: () => castSheetOpened = true,
             ),
           ),
         ),
       ),
     );
 
-    expect(find.byType(AirPlayButton), findsOneWidget);
+    final castButton = find.byKey(const Key('cast-top-bar-button'));
+    expect(castButton, findsOneWidget);
     expect(find.text('投屏中 · Apple TV'), findsOneWidget);
+    expect(find.byIcon(Icons.cast_connected_rounded), findsOneWidget);
+
+    await tester.tap(castButton);
+    expect(castSheetOpened, isTrue);
   });
 
   testWidgets(
@@ -110,6 +127,7 @@ void main() {
         ),
       );
 
+      expect(find.byKey(const Key('cast-top-bar-button')), findsNothing);
       final hintBtn = find.byKey(const Key('unsupported-cast-button'));
       expect(hintBtn, findsOneWidget);
       expect(find.text('不可投屏'), findsOneWidget);
